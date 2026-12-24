@@ -1,0 +1,21 @@
+[Unit]
+Description=diformat.id Carousel Dashboard & Agent API (Rust Axum)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Sesuaikan username Nest & folder deploy kamu
+WorkingDirectory=/home/YOUR_NEST_USER/diformat-dashboard
+EnvironmentFile=/home/YOUR_NEST_USER/diformat-dashboard/.env
+ExecStart=/home/YOUR_NEST_USER/diformat-dashboard/diformat-dashboard
+Restart=on-failure
+RestartSec=3
+# Limit file descriptor & jaga penggunaan memori tetap ringan di container 2 GB RAM
+LimitNOFILE=4096
+MemoryMax=512M
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

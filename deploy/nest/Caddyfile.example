@@ -1,0 +1,16 @@
+# Contoh konfigurasi Caddy di Hack Club Nest
+# Sesuaikan domain (mis. api.diformat.id atau <user>.hackclub.app)
+# dan port sesuai variabel PORT di .env (mis. 8080 atau port yang dialokasikan).
+
+api.diformat.id {
+    # Penting untuk upload carousel multi-slide (20 slide x ~5-10 MB)
+    request_body {
+        max_size 110MB
+    }
+
+    reverse_proxy 127.0.0.1:8080 {
+        header_up X-Real-IP {remote_host}
+    }
+
+    encode gzip
+}

@@ -1,0 +1,3 @@
+{
+  "install": "cargo fetch --manifest-path backend/Cargo.toml && pnpm --dir frontend install --frozen-lockfile"
+}

@@ -1,0 +1,315 @@
+# diformat.id — Carousel Dashboard & Agent API
+
+Dashboard dan API backend untuk mengelola konten **carousel Instagram `diformat.id`** bersama workflow automasi agent. Dibangun ringan agar nyaman berjalan di server gratis **Hack Club Nest** (2 GB RAM) dengan frontend statis di **Cloudflare Pages / Workers**, database **SQLite (WAL mode)**, dan penyimpanan gambar slide di **Cloudflare R2**.
+
+---
+
+## Gambaran Arsitektur & Alur Kerja
+
+```text
+  Agent Generator (n8n / script / AI)
+        │  POST /api/v1/carousels (multipart + Bearer dfmt_live_...)
+        ▼
+┌────────────────────────────────────────────────┐
+│   Backend API — Rust + Axum (Hack Club Nest)   │
+│   • Validasi magic bytes PNG/JPG/WebP          │
+│   • Metadata, jadwal, status & activity log ───┼──► SQLite (dashboard.db)
+│   • Upload & hapus file slide ─────────────────┼──► Cloudflare R2 (Public CDN URL)
+│   • OpenAPI 3.1 (/openapi.json) & Scalar /docs │
+└───────▲──────────────────────────────▲─────────┘
+        │                              │
+        │ JWT Bearer                   │ GET ?status=ready&due_before=now
+        │ (Admin Login)                │ POST /claim-next, /published, /failed
+        ▼                              ▼
+  Dashboard Web                 Agent Publisher
+  (SvelteKit 5 Static SPA       (auto-post ke Instagram
+   di Cloudflare Pages/Workers)  Graph API pakai URL R2)
+```
+
+### Status Pipeline Carousel
+Setiap carousel bergerak melalui alur berikut:
+
+`draft` → `in_review` → `ready` → `publishing` → `published`
+
+Status tambahan:
+- **`failed`** — jika agent gagal memposting (pesan error tampil di dashboard dan bisa di-*Unlock / Retry*).
+- **`archived`** — arsip konten tanpa menghapus file gambar dari Cloudflare R2.
+- **Hard `DELETE`** — menghapus carousel dari SQLite sekaligus menghapus seluruh file slide-nya dari R2.
+
+> **Tips keamanan lock:** Ketika agent memanggil `claim-next` atau `claim`, carousel dikunci selama **15 menit** (`CLAIM_LEASE_SECONDS=900`). Kalau agent crash di tengah jalan, lock akan otomatis *expired* sehingga bisa diambil ulang oleh agent berikutnya, atau bisa di-*Force Unlock* langsung oleh Admin dari dashboard.
+
+---
+
+## Fitur Utama
+
+### Backend (`backend/` — Rust + Axum 0.8)
+- **Dual Bearer Authentication**:
+  - **Admin Login (`POST /api/v1/auth/login`)**: password di-hash dengan **Argon2id**, menghasilkan JWT Bearer.
+  - **Multi API Key untuk Agent**: format `dfmt_live_...`, disimpan sebagai hash **SHA-256** (nilai penuh hanya ditampilkan sekali saat dibuat), mendukung `last_used_at`, optional expiry, revoke, dan scope granular:
+    - `carousels:read` — melihat daftar, filter, detail, dan statistik.
+    - `carousels:write` — membuat carousel, upload/reorder/hapus slide, edit metadata, dan delete.
+    - `carousels:publish` — `claim-next`, `claim`, `release`, lapor `published` dan `failed`.
+- **Upload Multipart Satu Langkah**: `POST /api/v1/carousels` menerima metadata + banyak slide gambar (`PNG`/`JPG`/`WebP`) sekaligus, plus dukungan `external_id` agar *retry* dari agent bersifat **idempotent** (tidak bikin duplikat).
+- **Hemat RAM (Tanpa Re-encode)**: backend memeriksa *magic bytes* dan membaca resolusi (`width`×`height`) langsung dari header file agar RAM container Hack Club Nest tetap irit.
+- **Storage Pluggable**: `STORAGE_BACKEND=local` untuk development tanpa kredensial cloud, dan `STORAGE_BACKEND=r2` (pure-Rust AWS SigV4) untuk production **Cloudflare R2**.
+- **Dokumentasi Interaktif**: otomatis tersedia di `GET /docs` (Scalar) dan `GET /openapi.json`.
+
+### Frontend (`frontend/` — SvelteKit 5 + Tailwind CSS v4)
+- **Desain Archival Folder (`diformat.id`)**: mendukung **Light Mode (Cream `#FDFBF7`)** dan **Dark Mode (Charcoal `#111827`)** dengan aksen **Folder Amber `#F59E0B`**.
+- **Queue & Overview (`/`)**: ringkasan metrik, *folder tabs* per status, pencarian, filter kategori, sort jadwal, serta indikator `Due Now` untuk konten yang sudah waktunya tayang.
+- **Carousel Workbench (`/carousels/[id]`)**:
+  - Editor metadata lengkap (caption dengan counter `2200` karakter, hashtags, kategori, tags, jadwal posting, catatan internal).
+  - Upload tambahan slide, ubah `alt_text`, atur urutan naik/turun, dan hapus slide satuan.
+  - **Instagram Carousel Live Preview** (toggle rasio `4:5` & `1:1`, swipe antar slide, preview caption + hashtags, 1-klik copy caption & URL slide).
+  - Tombol *Approve → Ready*, *Unlock / Retry*, *Archive*, *Hard Delete*, serta **Timeline Activity Log**.
+- **API Keys Manager (`/keys`)**: buat/cabut Bearer key per agent + **generator snippet `curl`** siap salin.
+
+---
+
+## Struktur Folder
+
+```text
+dashboard/
+├── backend/                  # Server Rust Axum + SQLite + Cloudflare R2
+│   ├── migrations/           # SQLite embedded migrations (0001_init.sql)
+│   ├── src/
+│   │   ├── routes/           # auth, api_keys, carousels, openapi
+│   │   ├── auth.rs           # Argon2id, JWT, SHA-256 API keys & extractor
+│   │   ├── config.rs         # Parsing environment variables
+│   │   ├── db.rs             # SQLite WAL pool & bootstrap admin
+│   │   ├── media.rs          # Validasi magic bytes & dimensi gambar
+│   │   └── storage.rs        # Pluggable Local & Cloudflare R2 (SigV4)
+│   └── tests/                # Integration tests lengkap
+├── frontend/                 # SvelteKit 5 Static SPA (Cloudflare Pages/Workers)
+│   ├── src/lib/components/   # Logo, InstagramPreview, Modal, Timeline, dll.
+│   ├── src/routes/           # /login, /, /carousels/[id], /keys
+│   ├── static/_redirects     # SPA fallback untuk Cloudflare Pages
+│   └── wrangler.jsonc        # Konfigurasi Cloudflare Workers Static Assets
+├── deploy/nest/              # Unit systemd, Caddyfile.example, dan deploy.sh
+├── .github/workflows/        # CI test + build binary Linux x86_64 otomatis
+├── .agents/environment.json  # Auto-setup repo di environment remote
+└── .env.example              # Template variabel environment lengkap
+```
+
+---
+
+## Menjalankan Secara Lokal (5 Menit, Tanpa R2)
+
+Mode default memakai **`STORAGE_BACKEND=local`**, jadi kamu bisa langsung mencoba dashboard dan upload gambar tanpa setup Cloudflare R2 dulu.
+
+### Prasyarat
+- **Rust** (`cargo`, `rustc`) — terbaru stabil
+- **Node.js 22+** dan **pnpm** (`corepack enable` atau `npm i -g pnpm`)
+
+### 1. Siapkan Environment Variables
+```bash
+cp backend/.env.example backend/.env
+cp frontend/.env.example frontend/.env
+```
+Buka `backend/.env`, lalu isi minimal:
+- `JWT_SECRET` — generate acak dengan `openssl rand -hex 32`
+- `ADMIN_PASSWORD` — password awal akun `admin`
+
+### 2. Jalankan Backend
+```bash
+cargo run --manifest-path backend/Cargo.toml
+```
+Backend akan berjalan di `http://localhost:8080`.
+- Health check: `http://localhost:8080/health`
+- API Docs interaktif: `http://localhost:8080/docs`
+
+### 3. Jalankan Frontend
+Di terminal baru:
+```bash
+pnpm --dir frontend install
+pnpm --dir frontend dev
+```
+Buka `http://localhost:5173`, lalu login memakai `ADMIN_USERNAME` (default `admin`) dan `ADMIN_PASSWORD` yang kamu set di `backend/.env`.
+
+---
+
+## Daftar Variabel Environment
+
+| Variabel | Default | Keterangan |
+| --- | --- | --- |
+| `HOST` | `0.0.0.0` | Alamat bind backend. |
+| `PORT` | `8080` | Port server backend. |
+| `DATABASE_URL` | `sqlite://./data/dashboard.db` | Path file SQLite (folder otomatis dibuat). |
+| `JWT_SECRET` | *(wajib)* | Secret acak min. 32 karakter untuk signing JWT admin. |
+| `JWT_TTL_HOURS` | `168` | Masa berlaku JWT login admin (default 7 hari). |
+| `ADMIN_USERNAME` | `admin` | Username admin awal saat database masih kosong. |
+| `ADMIN_PASSWORD` | *(wajib awal)* | Password admin awal (hanya dipakai saat bootstrap pertama kali). |
+| `CORS_ALLOWED_ORIGINS` | `http://localhost:5173,...` | Origin frontend yang diizinkan (pisahkan koma, tanpa trailing slash). |
+| `STORAGE_BACKEND` | `local` | Pilih `local` (dev) atau `r2` (production Cloudflare R2). |
+| `LOCAL_STORAGE_DIR` | `./data/uploads` | Folder penyimpanan file lokal (dipakai saat `STORAGE_BACKEND=local`). |
+| `PUBLIC_MEDIA_BASE_URL` | `http://localhost:8080/media` | URL publik prefix file slide (di R2 isi mis. `https://cdn.diformat.id`). |
+| `R2_ACCOUNT_ID` | *(wajib jika `r2`)* | Cloudflare Account ID. |
+| `R2_ENDPOINT` | *(opsional)* | Override endpoint S3 (default `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com`). |
+| `R2_BUCKET` | *(wajib jika `r2`)* | Nama bucket R2. |
+| `R2_ACCESS_KEY_ID` | *(wajib jika `r2`)* | Access Key ID dari token R2 API. |
+| `R2_SECRET_ACCESS_KEY` | *(wajib jika `r2`)* | Secret Access Key dari token R2 API. |
+| `R2_REGION` | `auto` | Region signing SigV4 untuk R2. |
+| `MAX_SLIDE_BYTES` | `10485760` | Batas ukuran per slide (default 10 MB). |
+| `MAX_SLIDES_PER_CAROUSEL` | `20` | Batas jumlah slide per carousel (sesuai limit IG). |
+| `MAX_BODY_BYTES` | `104857600` | Batas ukuran total 1 request multipart (default 100 MB). |
+| `CLAIM_LEASE_SECONDS` | `900` | Durasi lock publishing agent dalam detik (default 15 menit). |
+| `PUBLIC_API_BASE_URL` | `http://localhost:8080` | Variabel **frontend**: URL publik backend Axum. |
+
+### Cara Setup Cloudflare R2 (Production)
+1. Buka **Cloudflare Dashboard → R2 Object Storage** → buat bucket baru (mis. `diformat-media`).
+2. Di tab **Settings** bucket tersebut, aktifkan **Public Access** — paling rapi pakai **Custom Domain** (mis. `cdn.diformat.id`), atau bisa pakai subdomain `r2.dev` untuk tahap awal.
+3. Kembali ke halaman **R2 → Manage R2 API Tokens → Create API token**:
+   - Permission: **Object Read & Write**
+   - Scope: batasi ke bucket `diformat-media` saja.
+4. Catat **Account ID**, **Access Key ID**, dan **Secret Access Key**, lalu masukkan ke `.env` di server Nest dengan `STORAGE_BACKEND=r2` dan `PUBLIC_MEDIA_BASE_URL=https://cdn.diformat.id`.
+
+> Karena database hanya menyimpan `storage_key` relatif, kalau suatu saat kamu ganti domain CDN R2, cukup ubah `PUBLIC_MEDIA_BASE_URL` dan restart server — seluruh URL slide lama otomatis ikut berubah.
+
+---
+
+## Panduan Integrasi Agent API
+
+Semua endpoint di bawah `/api/v1/*` (kecuali `/auth/login`) wajib mengirim header:
+
+```http
+Authorization: Bearer dfmt_live_xxxxxxxxxxxxxxxxxxxx
+```
+
+Buat token terpisah di halaman **API Keys** pada dashboard. Dokumentasi lengkap dan *interactive try-it* ada di **`/docs`**.
+
+### 1. Agent Generator: Upload Carousel Sekaligus (Multipart)
+Tambahkan `external_id` agar jika script mengalami *retry*, backend mengembalikan `200 OK` dengan header `X-Idempotent-Replay: true` tanpa mengupload duplikat.
+
+```bash
+curl -X POST "https://api.diformat.id/api/v1/carousels" \
+  -H "Authorization: Bearer dfmt_live_GENERATOR_KEY" \
+  -F "external_id=batch-2026-12-24-01" \
+  -F "title=5 Tips Format Skripsi Rapi" \
+  -F "caption=Simpan biar BAB 1 kamu langsung ACC dosen." \
+  -F 'hashtags=["#skripsi","#diformat","#mahasiswa"]' \
+  -F "category=edukasi" \
+  -F "tags=word,tutorial" \
+  -F "aspect_ratio=4:5" \
+  -F "status=draft" \
+  -F "slides=@./slide-1.png" \
+  -F "slides=@./slide-2.png" \
+  -F "slides=@./slide-3.png"
+```
+
+### 2. Cek Antrean Carousel yang Siap Diposting
+```bash
+curl -sS "https://api.diformat.id/api/v1/carousels?status=ready&due_before=now&sort=scheduled_asc" \
+  -H "Authorization: Bearer dfmt_live_PUBLISHER_KEY" | jq
+```
+
+### 3. Ambil & Kunci 1 Carousel Secara Atomik (`claim-next`)
+Kalau tidak ada antrean yang siap tayang, server mengembalikan `204 No Content`.
+
+```bash
+curl -i -X POST "https://api.diformat.id/api/v1/carousels/claim-next" \
+  -H "Authorization: Bearer dfmt_live_PUBLISHER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"only_due": true, "lease_seconds": 900}'
+```
+
+### 4. Lapor Hasil Publish ke Instagram
+- **Jika sukses:**
+```bash
+curl -X POST "https://api.diformat.id/api/v1/carousels/<CAROUSEL_ID>/published" \
+  -H "Authorization: Bearer dfmt_live_PUBLISHER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"ig_post_id": "17999999999", "ig_permalink": "https://www.instagram.com/p/XXXX/"}'
+```
+- **Jika gagal:**
+```bash
+curl -X POST "https://api.diformat.id/api/v1/carousels/<CAROUSEL_ID>/failed" \
+  -H "Authorization: Bearer dfmt_live_PUBLISHER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"error": "Instagram Graph API rate limit"}'
+```
+
+---
+
+## Deploy Backend ke Hack Club Nest
+
+> **Penting:** Jangan menjalankan `cargo build --release` langsung di server Hack Club Nest (RAM 2 GB) karena berisiko kehabisan memori (OOM). Gunakan binary Linux `x86_64` hasil build otomatis GitHub Actions di `.github/workflows/ci-release.yml`.
+
+1. **Buat Release di GitHub** dengan push tag versi:
+   ```bash
+   git tag v0.1.0
+   git push origin v0.1.0
+   ```
+   Tunggu workflow **CI & Release Binary** selesai dan menghasilkan aset `diformat-dashboard-linux-x86_64.tar.gz`.
+
+2. **SSH ke Hack Club Nest**, siapkan folder & file `.env`:
+   ```bash
+   mkdir -p ~/diformat-dashboard/data
+   curl -fsSL https://raw.githubusercontent.com/diformat/dashboard/main/backend/.env.example -o ~/diformat-dashboard/.env
+   nano ~/diformat-dashboard/.env
+   ```
+   Pastikan nilai penting ini sudah sesuai:
+   - `JWT_SECRET` (gunakan `openssl rand -hex 32`)
+   - `ADMIN_PASSWORD` (password kuat)
+   - `STORAGE_BACKEND=r2` beserta seluruh `R2_*` dan `PUBLIC_MEDIA_BASE_URL`
+   - `CORS_ALLOWED_ORIGINS=https://dashboard.diformat.id` (domain Cloudflare frontend kamu)
+
+3. **Unduh binary dengan `deploy.sh`**:
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/diformat/dashboard/main/deploy/nest/deploy.sh -o ~/diformat-dashboard/deploy.sh
+   chmod +x ~/diformat-dashboard/deploy.sh
+   REPO="diformat/dashboard" APP_DIR="$HOME/diformat-dashboard" ~/diformat-dashboard/deploy.sh
+   ```
+   *(Jika repository bersifat private, install & login `gh` CLI dulu di Nest agar `deploy.sh` bisa mengunduh release asset otomatis.)*
+
+4. **Jalankan sebagai `systemd` service** menggunakan template [deploy/nest/diformat-dashboard.service](deploy/nest/diformat-dashboard.service) (sesuaikan `YOUR_NEST_USER`), lalu enable & start:
+   ```bash
+   mkdir -p ~/.config/systemd/user
+   # Salin & edit YOUR_NEST_USER serta ExecStart/EnvironmentFile
+   systemctl --user daemon-reload
+   systemctl --user enable --now diformat-dashboard
+   ```
+
+5. **Konfigurasi Reverse Proxy Caddy** menggunakan contoh di [deploy/nest/Caddyfile.example](deploy/nest/Caddyfile.example). Pastikan baris `request_body { max_size 110MB }` ikut terpasang agar upload carousel multi-slide tidak ditolak oleh proxy.
+
+---
+
+## Deploy Frontend ke Cloudflare
+
+Frontend dibangun sebagai **Static SPA** sehingga bisa di-host gratis di **Cloudflare Pages** maupun **Cloudflare Workers Static Assets**.
+
+### Opsi A — Cloudflare Pages (Dashboard Git)
+1. Hubungkan repo GitHub `diformat/dashboard` ke **Cloudflare Pages**.
+2. Pengaturan build:
+   - **Root directory:** `frontend`
+   - **Build command:** `pnpm build`
+   - **Build output directory:** `build`
+3. Tambahkan **Environment Variable**:
+   - `PUBLIC_API_BASE_URL` = `https://api.diformat.id` *(URL backend Nest kamu, tanpa trailing slash)*
+4. Deploy! File `frontend/static/_redirects` otomatis menangani refresh halaman dinamis seperti `/carousels/<id>`.
+
+### Opsi B — Cloudflare Workers Static Assets (`wrangler`)
+File [frontend/wrangler.jsonc](frontend/wrangler.jsonc) sudah siap pakai:
+```bash
+cd frontend
+PUBLIC_API_BASE_URL=https://api.diformat.id pnpm build
+npx wrangler deploy
+```
+
+> Setelah frontend online, jangan lupa masukkan URL domain Cloudflare kamu ke `CORS_ALLOWED_ORIGINS` di `.env` backend Nest lalu restart service-nya.
+
+---
+
+## Perintah Development & Testing
+
+```bash
+# Test backend (unit + integration)
+cargo test --manifest-path backend/Cargo.toml
+
+# Format & lint backend
+cargo fmt --manifest-path backend/Cargo.toml --check
+cargo clippy --manifest-path backend/Cargo.toml --all-targets
+
+# Type-check & build frontend
+pnpm --dir frontend check
+pnpm --dir frontend build
+```

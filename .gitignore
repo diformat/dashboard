@@ -1,0 +1,32 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Rust backend
+backend/target/
+backend/data/
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+
+# Node / SvelteKit frontend
+frontend/node_modules/
+frontend/.svelte-kit/
+frontend/build/
+frontend/.wrangler/
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

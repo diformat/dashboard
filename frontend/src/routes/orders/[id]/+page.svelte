@@ -40,6 +40,7 @@
 	let loading = $state(true);
 	let busyAction = $state<string | null>(null);
 	let copiedWa = $state(false);
+	let copiedMissingWa = $state(false);
 	let showDeleteConfirm = $state(false);
 
 	const pipelineSteps: OrderStatus[] = [
@@ -58,6 +59,13 @@
 			!['intake_pending', 'quoted', 'outline_approval'].includes(order.status) &&
 			order.outline !== null
 	);
+	const clientFiles = $derived((order?.files ?? []).filter((f) => f.file_kind !== 'qa_preview'));
+	const qaPreviewFiles = $derived((order?.files ?? []).filter((f) => f.file_kind === 'qa_preview'));
+	const qaMissingItemsWa = $derived.by(() => {
+		const perm = order?.pending_permissions?.find((p) => p.gate_type === 'order_qa');
+		const raw = perm?.payload?.missing_items_wa;
+		return typeof raw === 'string' && raw.trim().length > 0 ? raw : null;
+	});
 	const draftMarkerRegex = /(\[PERLU KONFIRMASI KLIEN[^\]]*\])/gi;
 
 	function splitMarkers(text: string): { text: string; highlight: boolean }[] {
@@ -101,6 +109,15 @@
 			copiedWa = true;
 			toast.success('Draft balasan WA disalin');
 			setTimeout(() => (copiedWa = false), 1600);
+		}
+	}
+
+	async function handleCopyMissingWa() {
+		if (!qaMissingItemsWa) return;
+		if (await copyToClipboard(qaMissingItemsWa)) {
+			copiedMissingWa = true;
+			toast.success('Checklist konfirmasi WA disalin');
+			setTimeout(() => (copiedMissingWa = false), 1600);
 		}
 	}
 
@@ -737,6 +754,57 @@
 								{/if}
 							</div>
 						</div>
+
+						{#if qaPreviewFiles.length > 0}
+							<div class="rounded-xl border p-3.5 space-y-2.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+								<p class="font-bold uppercase text-[10px] tracking-[0.06em]" style="color: var(--ink-muted);">
+									Preview Visual Halaman ({qaPreviewFiles.length} hal)
+								</p>
+								<div class="sidebar-scroll flex gap-3 overflow-x-auto pb-2">
+									{#each qaPreviewFiles as pf, idx (pf.id)}
+										<a
+											href={pf.url}
+											target="_blank"
+											rel="noopener noreferrer"
+											class="shrink-0 rounded-xl border overflow-hidden hover:border-[#2563EB] transition-colors bg-white"
+											style="border-color: var(--border-hairline);"
+											title={`Buka ${pf.filename}`}
+										>
+											<img src={pf.url} alt={`Preview halaman ${idx + 1}`} class="h-36 w-auto object-contain block" loading="lazy" />
+											<span class="block text-center text-[10px] font-bold py-1" style="color: var(--ink-secondary); background-color: var(--bg-subtle);">
+												Hal {idx + 1}
+											</span>
+										</a>
+									{/each}
+								</div>
+							</div>
+						{/if}
+
+						{#if qaMissingItemsWa}
+							<div class="rounded-xl border border-[#334155] bg-[#0F172A] text-slate-100 p-4 space-y-2.5">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<p class="text-[11px] font-bold uppercase tracking-[0.06em] text-[#FEF08A]">
+										Checklist Konfirmasi Klien (WA)
+									</p>
+									<div class="flex items-center gap-2">
+										<button type="button" onclick={handleCopyMissingWa} class="btn-ghost text-[11px] py-1 px-2.5 bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700">
+											<Copy class="h-3 w-3" />
+											{copiedMissingWa ? 'Tersalin!' : 'Copy Checklist WA'}
+										</button>
+										<a
+											href={toWaLink(order.client_wa, qaMissingItemsWa)}
+											target="_blank"
+											rel="noopener noreferrer"
+											class="btn-cobalt text-[11px] py-1 px-2.5"
+										>
+											<MessageSquare class="h-3 w-3" />
+											Kirim WA
+										</a>
+									</div>
+								</div>
+								<pre class="whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-200">{qaMissingItemsWa}</pre>
+							</div>
+						{/if}
 					{:else}
 						<p class="text-xs" style="color: var(--ink-muted);">
 							Build file <code>.docx</code> terlebih dahulu untuk menjalankan audit QA otomatis.
@@ -806,13 +874,13 @@
 			<aside class="lg:col-span-4 space-y-5">
 				<div class="paper-card p-5 space-y-3">
 					<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
-						File Klien ({order.files.length})
+						File Klien ({clientFiles.length})
 					</h3>
-					{#if order.files.length === 0}
+					{#if clientFiles.length === 0}
 						<p class="text-xs" style="color: var(--ink-muted);">Tidak ada lampiran file.</p>
 					{:else}
 						<div class="space-y-2">
-							{#each order.files as f (f.id)}
+							{#each clientFiles as f (f.id)}
 								<a
 									href={f.url}
 									target="_blank"

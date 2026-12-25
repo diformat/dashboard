@@ -616,9 +616,19 @@
 									</span>
 								</div>
 								<div class="space-y-0.5">
-									<p class="text-[10.5px] font-semibold" style="color: var(--accent-text);">
-										Dari: {formatReporterName(item.created_by, item.gate_type)}
-									</p>
+									<div class="flex items-center justify-between gap-2">
+										<p class="text-[10.5px] font-semibold" style="color: var(--accent-text);">
+											Dari: {formatReporterName(item.created_by, item.gate_type)}
+										</p>
+										{#if item.gate_type === 'order_qa' && Array.isArray(item.payload?.preview_urls) && item.payload.preview_urls.length > 0}
+											<span
+												class="rounded px-1.5 py-0.5 text-[9.5px] font-bold shrink-0 tabular-nums"
+												style="background-color: var(--bg-subtle); color: var(--ink-secondary);"
+											>
+												{item.payload.preview_urls.length} hal preview
+											</span>
+										{/if}
+									</div>
 									<p class="text-xs font-extrabold leading-snug" style="color: var(--ink-primary);">
 										{item.title}
 									</p>

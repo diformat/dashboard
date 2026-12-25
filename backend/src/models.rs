@@ -755,6 +755,39 @@ pub struct PublicOrderStatusResponse {
     pub updated_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct UploadOrderDocxResponse {
+    pub order_id: String,
+    pub filename: String,
+    pub size_bytes: i64,
+    pub storage_key: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct UploadQaPreviewsResponse {
+    pub order_id: String,
+    pub count: usize,
+    pub preview_urls: Vec<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct WorkerStageSubmitRequest {
+    pub stage: Option<String>,
+    pub title: Option<String>,
+    pub summary: Option<String>,
+    pub agent_identity: Option<String>,
+    pub extracted_guideline: Option<ExtractedGuideline>,
+    pub quote_estimate: Option<QuoteEstimate>,
+    pub wa_reply_draft: Option<String>,
+    pub outline: Option<Vec<OutlineChapter>>,
+    pub draft_sections: Option<Vec<DraftChapter>>,
+    pub qa_report: Option<QaReport>,
+    pub build_version: Option<String>,
+    pub missing_items_wa: Option<String>,
+    #[serde(default)]
+    pub preview_urls: Vec<String>,
+}
+
 // ---------- Research & Ide ----------
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]

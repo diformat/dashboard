@@ -2,6 +2,7 @@
 	import { onMount } from 'svelte';
 	import { api } from '#lib/api.ts';
 	import {
+		copyToClipboard,
 		formatRelativeTime,
 		formatReporterName,
 		GATE_TYPE_META,
@@ -12,6 +13,7 @@
 	import type { PermissionRequest } from '#lib/types.ts';
 	import {
 		CheckCircle2,
+		Copy,
 		ExternalLink,
 		Inbox,
 		XCircle,
@@ -25,6 +27,24 @@
 	let gateFilter = $state<string>('all');
 	let decisionNotes = $state<Record<string, string>>({});
 	let busyId = $state<string | null>(null);
+
+	function getQaPreviewUrls(item: PermissionRequest): string[] {
+		if (item.gate_type !== 'order_qa') return [];
+		const urls = item.payload?.preview_urls;
+		return Array.isArray(urls) ? urls.filter((u): u is string => typeof u === 'string' && u.length > 0) : [];
+	}
+
+	function getMissingItemsWa(item: PermissionRequest): string | null {
+		if (item.gate_type !== 'order_qa') return null;
+		const txt = item.payload?.missing_items_wa;
+		return typeof txt === 'string' && txt.trim().length > 0 ? txt : null;
+	}
+
+	async function copyMissingChecklist(text: string) {
+		if (await copyToClipboard(text)) {
+			toast.success('Checklist konfirmasi WA disalin');
+		}
+	}
 
 	async function loadItems() {
 		loading = true;
@@ -165,6 +185,48 @@
 							<ExternalLink class="h-3.5 w-3.5" />
 						</a>
 					</div>
+
+					{#if getQaPreviewUrls(item).length > 0 || getMissingItemsWa(item)}
+						<div class="rounded-xl border p-3.5 space-y-2.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<p class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+									Preview Visual QA ({getQaPreviewUrls(item).length} hal)
+								</p>
+								{#if getMissingItemsWa(item)}
+									<button
+										type="button"
+										onclick={() => {
+											const txt = getMissingItemsWa(item);
+											if (txt) copyMissingChecklist(txt);
+										}}
+										class="btn-ghost text-[11px] py-1 px-2.5"
+									>
+										<Copy class="h-3 w-3" />
+										Copy Checklist WA
+									</button>
+								{/if}
+							</div>
+							{#if getQaPreviewUrls(item).length > 0}
+								<div class="sidebar-scroll flex gap-2.5 overflow-x-auto pb-1.5">
+									{#each getQaPreviewUrls(item) as url, idx (`${item.id}-pv-${idx}`)}
+										<a
+											href={url}
+											target="_blank"
+											rel="noopener noreferrer"
+											class="shrink-0 group rounded-lg border overflow-hidden hover:border-[#2563EB] transition-colors bg-white"
+											style="border-color: var(--border-hairline);"
+											title={`Buka preview halaman ${idx + 1}`}
+										>
+											<img src={url} alt={`Preview halaman ${idx + 1}`} class="h-28 w-auto object-contain block" loading="lazy" />
+											<span class="block text-center text-[10px] font-bold py-0.5" style="color: var(--ink-secondary); background-color: var(--bg-subtle);">
+												Hal {idx + 1}
+											</span>
+										</a>
+									{/each}
+								</div>
+							{/if}
+						</div>
+					{/if}
 
 					<!-- Collapsible Technical Payload Preview -->
 					<details class="rounded-xl border overflow-hidden" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">

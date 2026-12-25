@@ -198,7 +198,18 @@ pub fn build_router(state: AppState) -> Router {
             "/api/v1/orders/{id}/agents/build-docx",
             post(orders::run_build_docx),
         )
-        .route("/api/v1/orders/{id}/docx", get(orders::download_order_docx))
+        .route(
+            "/api/v1/orders/{id}/docx",
+            get(orders::download_order_docx).post(orders::upload_order_docx),
+        )
+        .route(
+            "/api/v1/orders/{id}/qa-previews",
+            post(orders::upload_order_qa_previews),
+        )
+        .route(
+            "/api/v1/orders/{id}/worker/{stage}",
+            post(orders::submit_worker_stage),
+        )
         .route(
             "/api/v1/orders/{id}/agents/run-qa",
             post(orders::run_order_qa),

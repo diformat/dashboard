@@ -98,7 +98,8 @@ async function request<T>(
 
 	if (response.status === 401 && requireAuth && typeof window !== 'undefined') {
 		setStoredToken(null);
-		if (!window.location.pathname.startsWith('/login')) {
+		const p = window.location.pathname;
+		if (!p.startsWith('/login') && p !== '/order' && !p.startsWith('/order/')) {
 			window.location.assign('/login');
 		}
 	}

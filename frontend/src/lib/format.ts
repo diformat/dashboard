@@ -144,13 +144,52 @@ export const ORDER_STATUS_META: Record<
 	}
 };
 
-export const GATE_TYPE_META: Record<string, { label: string; badge: string }> = {
-	order_quote: { label: 'Quote & Panduan', badge: 'ORDER QUOTE' },
-	order_outline: { label: 'Approval Outline', badge: 'OUTLINE GATE' },
-	order_qa: { label: 'QA Review', badge: 'QA GATE' },
-	research_idea: { label: 'Ide Riset / Flywheel', badge: 'RESEARCH IDE' },
-	carousel_publish: { label: 'Carousel IG Review', badge: 'IG REVIEW' }
+export const GATE_TYPE_META: Record<
+	string,
+	{ label: string; badge: string; team: 'Workers' | 'Researcher' | 'Designer' }
+> = {
+	order_quote: { label: 'Estimasi & Panduan', badge: 'WORKERS · QUOTE', team: 'Workers' },
+	order_outline: { label: 'Izin Outline (.docx)', badge: 'WORKERS · OUTLINE', team: 'Workers' },
+	order_qa: { label: 'Laporan Audit QA', badge: 'WORKERS · QA', team: 'Workers' },
+	research_idea: { label: 'Setoran Ide Riset', badge: 'RESEARCHER', team: 'Researcher' },
+	carousel_publish: { label: 'Setoran Carousel IG', badge: 'DESIGNER', team: 'Designer' }
 };
+
+export function formatReporterName(createdBy: string, gateType?: string): string {
+	const raw = createdBy.trim();
+	const lower = raw.toLowerCase();
+	if (lower === 'agent:guideline-quote' || (gateType === 'order_quote' && lower.startsWith('agent:'))) {
+		return 'Workers · Estimator';
+	}
+	if (lower === 'agent:outline' || (gateType === 'order_outline' && lower.startsWith('agent:'))) {
+		return 'Workers · Penyusun';
+	}
+	if (lower === 'agent:qa' || (gateType === 'order_qa' && lower.startsWith('agent:'))) {
+		return 'Workers · QA Reviewer';
+	}
+	if (
+		lower === 'agent:flywheel-anonymizer' ||
+		(gateType === 'research_idea' && lower.startsWith('agent:'))
+	) {
+		return 'Researcher';
+	}
+	if (gateType === 'carousel_publish' && (lower.startsWith('agent:') || lower === 'admin' || lower.startsWith('admin:'))) {
+		return 'Designer';
+	}
+	if (lower === 'client:public-intake') {
+		return 'Klien (Form Publik)';
+	}
+	if (lower.startsWith('admin:')) {
+		return 'Executive';
+	}
+	return raw || 'Tim diformat.id';
+}
+
+export function permissionEntityHref(entityType: string, entityId: string): string {
+	if (entityType === 'order') return `/orders/${entityId}`;
+	if (entityType === 'carousel') return `/carousels/${entityId}`;
+	return '/research';
+}
 
 export function toWaLink(rawPhone: string, message?: string): string {
 	let digits = rawPhone.replace(/\D/g, '');

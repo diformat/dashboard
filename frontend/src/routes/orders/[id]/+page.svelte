@@ -173,7 +173,7 @@
 </script>
 
 <svelte:head>
-	<title>{order ? `${order.order_code} — Orders` : 'Detail Order'} — diformat.id</title>
+	<title>{order ? `${order.order_code} — Workers` : 'Detail Order'} — diformat.id</title>
 </svelte:head>
 
 <div class="space-y-6">
@@ -181,13 +181,13 @@
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<a href="/orders" class="btn-ghost text-xs py-1.5 px-3">
 			<ArrowLeft class="h-3.5 w-3.5" />
-			Kembali ke Orders
+			Kembali ke Tim Workers
 		</a>
 		{#if order}
 			<div class="flex items-center gap-2">
 				<a href="/inbox" class="btn-ghost text-xs py-1.5 px-3">
 					<Inbox class="h-3.5 w-3.5" />
-					Buka Inbox Permission
+					Pusat Persetujuan
 				</a>
 				<button type="button" onclick={() => (showDeleteConfirm = true)} class="btn-danger text-xs py-1.5 px-3">
 					<Trash2 class="h-3.5 w-3.5" />
@@ -204,7 +204,7 @@
 	{:else if !order}
 		<div class="paper-card p-10 text-center space-y-2">
 			<h1 class="text-lg font-extrabold" style="color: var(--ink-primary);">Order tidak ditemukan</h1>
-			<a href="/orders" class="btn-cobalt mt-2 inline-flex">Kembali ke Orders</a>
+			<a href="/orders" class="btn-cobalt mt-2 inline-flex">Kembali ke Tim Workers</a>
 		</div>
 	{:else}
 		<!-- Order Summary Header -->
@@ -264,7 +264,7 @@
 				{/each}
 			</div>
 
-			<!-- Pending Inbox Permission Banner -->
+			<!-- Pending Approvals Banner -->
 			{#if order.pending_permissions.length > 0}
 				<div class="rounded-2xl border p-4 space-y-3 bg-[#FEF08A]/25 border-[#FDE047] dark:bg-[#FEF08A]/10 dark:border-[#FEF08A]/35">
 					{#each order.pending_permissions as perm (perm.id)}
@@ -275,7 +275,7 @@
 										{GATE_TYPE_META[perm.gate_type]?.badge ?? perm.gate_type}
 									</span>
 									<span class="text-sm font-extrabold" style="color: var(--ink-primary);">
-										Menunggu Approval Eksekutif
+										Laporan Tim Menunggu ACC Manager
 									</span>
 								</div>
 								<p class="text-xs" style="color: var(--ink-secondary);">{perm.summary}</p>
@@ -296,7 +296,7 @@
 									class="btn-cobalt text-xs py-1.5 px-3"
 								>
 									<CheckCircle2 class="h-3.5 w-3.5" />
-									Approve
+									ACC
 								</button>
 							</div>
 						</div>
@@ -305,15 +305,15 @@
 			{/if}
 		</div>
 
-		<!-- Main Grid: 4 Agent Panels + Right Sidebar -->
+		<!-- Main Grid: Workers Panels + Right Sidebar -->
 		<div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
 			<div class="lg:col-span-8 space-y-6">
-				<!-- PANEL 1: Agent 1 — Guideline Extractor & Quote Co-pilot -->
+				<!-- PANEL 1: Workers — Estimator & Panduan -->
 				<section class="paper-card p-5 sm:p-6 space-y-4">
 					<div class="flex flex-wrap items-center justify-between gap-3">
 						<div>
 							<p class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--accent-text);">
-								Panel 1 · Agent 1
+								Tahap 1 · Workers (Estimator &amp; Panduan)
 							</p>
 							<h2 class="text-lg font-extrabold" style="color: var(--ink-primary);">
 								Guideline Extractor &amp; Quote Co-pilot
@@ -326,12 +326,12 @@
 								runAction(
 									'agent1',
 									() => api.runOrderExtractQuote(order!.id),
-									'Agent 1 selesai mengekstrak panduan & mengirim quote ke Inbox Permission!'
+									'Workers selesai menganalisis panduan & mengirim quote ke Notifikasi!'
 								)}
 							class="btn-ghost text-xs py-1.5 px-3"
 						>
 							<Play class="h-3.5 w-3.5" />
-							{busyAction === 'agent1' ? 'Menganalisis...' : 'Jalankan Ulang Agent 1'}
+							{busyAction === 'agent1' ? 'Menganalisis...' : 'Minta Workers Analisis Ulang'}
 						</button>
 					</div>
 
@@ -460,12 +460,12 @@
 					{/if}
 				</section>
 
-				<!-- PANEL 2: Agent 2 — Outline & Programmatic .docx Builder -->
+				<!-- PANEL 2: Workers — Penyusun & .docx Builder -->
 				<section class="paper-card p-5 sm:p-6 space-y-4">
 					<div class="flex flex-wrap items-center justify-between gap-3">
 						<div>
 							<p class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--accent-text);">
-								Panel 2 · Agent 2
+								Tahap 2 · Workers (Penyusun &amp; .docx Builder)
 							</p>
 							<h2 class="text-lg font-extrabold" style="color: var(--ink-primary);">
 								Outline &amp; Programmatic .docx Builder
@@ -479,12 +479,12 @@
 									runAction(
 										'outline',
 										() => api.runOrderGenerateOutline(order!.id),
-										'Outline berhasil dibuat dan ditahan di gerbang outline_approval!'
+										'Outline dari Workers sudah siap & menunggu ACC kamu!'
 									)}
 								class="btn-ghost text-xs py-1.5 px-3"
 							>
 								<Sparkles class="h-3.5 w-3.5" />
-								{busyAction === 'outline' ? 'Menyusun...' : 'Tahap 1: Generate Outline'}
+								{busyAction === 'outline' ? 'Menyusun...' : 'Tahap 1: Minta Outline'}
 							</button>
 							<button
 								type="button"
@@ -493,12 +493,12 @@
 									runAction(
 										'docx',
 										() => api.runOrderBuildDocx(order!.id),
-										'Draft terverifikasi & file .docx OOXML berhasil dibangun!'
+										'Workers selesai menyusun draft & merakit file .docx!'
 									)}
 								class="btn-cobalt text-xs py-1.5 px-3"
 							>
 								<FileText class="h-3.5 w-3.5" />
-								{busyAction === 'docx' ? 'Building .docx...' : 'Tahap 2: Build .docx'}
+								{busyAction === 'docx' ? 'Merakit .docx...' : 'Tahap 2: Rakit .docx'}
 							</button>
 						</div>
 					</div>
@@ -507,7 +507,7 @@
 						<div class="rounded-xl border p-3.5 flex items-start gap-2.5 text-xs bg-[#FEF08A]/20 border-[#FDE047] dark:bg-[#FEF08A]/10 dark:border-[#FEF08A]/30" style="color: var(--ink-primary);">
 							<Lock class="h-4 w-4 shrink-0 mt-0.5" />
 							<p>
-								<strong>Gerbang Outline Terkunci:</strong> Generate outline dulu, lalu klik <strong>Approve</strong> di Inbox Permission (atau banner atas) sebelum Agent 2 boleh membangun file <code>.docx</code>.
+								<strong>Gerbang Outline Terkunci:</strong> Minta outline dari Workers dulu, lalu klik <strong>ACC</strong> di Notifikasi kanan atas (atau banner atas) sebelum Workers boleh merakit file <code>.docx</code>.
 							</p>
 						</div>
 					{/if}
@@ -609,15 +609,15 @@
 					{/if}
 				</section>
 
-				<!-- PANEL 3: Agent 3 — QA Reviewer -->
+				<!-- PANEL 3: Workers — QA & Proofreader -->
 				<section class="paper-card p-5 sm:p-6 space-y-4">
 					<div class="flex flex-wrap items-center justify-between gap-3">
 						<div>
 							<p class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--accent-text);">
-								Panel 3 · Agent 3
+								Tahap 3 · Workers (QA &amp; Proofreader)
 							</p>
 							<h2 class="text-lg font-extrabold" style="color: var(--ink-primary);">
-								QA Reviewer &amp; Checklist Eksekutif
+								QA Reviewer &amp; Checklist Manager
 							</h2>
 						</div>
 						<button
@@ -627,12 +627,12 @@
 								runAction(
 									'qa',
 									() => api.runOrderQa(order!.id),
-									'Audit QA selesai & dikirim ke Inbox Permission!'
+									'Laporan audit QA dari Workers sudah dikirim ke Notifikasi!'
 								)}
 							class="btn-cobalt text-xs py-1.5 px-3"
 						>
 							<FileCheck2 class="h-3.5 w-3.5" />
-							{busyAction === 'qa' ? 'Mengaudit...' : 'Jalankan QA Check'}
+							{busyAction === 'qa' ? 'Mengaudit...' : 'Minta Audit QA'}
 						</button>
 					</div>
 
@@ -744,17 +744,17 @@
 					{/if}
 				</section>
 
-				<!-- PANEL 4: Completion & Content Flywheel Bridge -->
+				<!-- PANEL 4: Completion & Handoff to Researcher -->
 				<section class="paper-card p-5 sm:p-6 space-y-4">
 					<div>
 						<p class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--accent-text);">
-							Panel 4 · Content Flywheel Bridge
+							Serah Terima ke Researcher
 						</p>
 						<h2 class="text-lg font-extrabold" style="color: var(--ink-primary);">
-							Selesai (ACC) → Ide Konten Anonim
+							Order ACC → Setor ke Researcher (Anonim)
 						</h2>
 						<p class="text-xs mt-1" style="color: var(--ink-muted);">
-							Setelah klien ACC, sistem wajib menghapus 100% data pribadi (nama, WA, email, NIM/NIS, sekolah/kampus, instansi) sebelum membuat 1 kartu ide Carousel di <strong>Research &amp; Ide</strong>.
+							Setelah klien ACC, semua data pribadi (nama, WA, email, NIM/NIS, sekolah/kampus, instansi) otomatis dihapus sebelum dikirim ke meja <strong>Researcher</strong> sebagai studi kasus anonim.
 						</p>
 					</div>
 
@@ -767,7 +767,7 @@
 									runAction(
 										'complete',
 										() => api.updateOrder(order!.id, { status: 'completed_acc' }),
-										'Order ditandai Selesai (ACC)! Tombol Content Flywheel aktif.'
+										'Order ditandai Selesai (ACC)! Siap diserahkan ke Researcher.'
 									)}
 								class="btn-cobalt"
 							>
@@ -780,7 +780,7 @@
 							{#if order.flywheel_idea_id}
 								<a href="/research" class="btn-cobalt">
 									<ShieldCheck class="h-4 w-4" />
-									Sudah Terkirim · Lihat di Research &amp; Ide
+									Sudah Terkirim · Lihat Meja Researcher
 								</a>
 							{:else}
 								<button
@@ -790,12 +790,12 @@
 									class="btn-cobalt"
 								>
 									<ShieldAlert class="h-4 w-4" />
-									{busyAction === 'flywheel' ? 'Membersihkan PII...' : 'Kirim ke Tim Riset (Anonymized Case Study)'}
+									{busyAction === 'flywheel' ? 'Membersihkan data pribadi...' : 'Kirim ke Researcher (Studi Kasus Anonim)'}
 								</button>
 							{/if}
 						{:else if order.status !== 'ready_to_send'}
 							<p class="text-xs rounded-lg border px-3 py-2" style="border-color: var(--border-hairline); color: var(--ink-muted);">
-								Selesaikan QA Review &amp; tandai <strong>Selesai (ACC)</strong> untuk mengaktifkan Content Flywheel Bridge.
+								Selesaikan audit QA &amp; tandai <strong>Selesai (ACC)</strong> untuk meneruskan kasus anonim ke Researcher.
 							</p>
 						{/if}
 					</div>

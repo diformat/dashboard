@@ -233,7 +233,7 @@
 		<p class="text-base font-bold" style="color: var(--ink-primary);">Carousel tidak ditemukan</p>
 		<a href="/" class="btn-ghost">
 			<ArrowLeft class="h-4 w-4" />
-			Kembali ke Queue
+			Meja Kerja Designer
 		</a>
 	</div>
 {:else}
@@ -243,7 +243,7 @@
 			<div class="flex items-center gap-2 text-xs font-semibold" style="color: var(--ink-muted);">
 				<a href="/" class="inline-flex items-center gap-1 hover:underline" style="color: var(--ink-secondary);">
 					<ArrowLeft class="h-3.5 w-3.5" />
-					Antrean Carousel
+					Meja Kerja Designer
 				</a>
 				<span>/</span>
 				<span class="font-mono truncate">{detail.id}</span>

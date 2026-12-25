@@ -95,7 +95,7 @@
 </script>
 
 <svelte:head>
-	<title>Queue — diformat.id Carousel Dashboard</title>
+	<title>Designer — diformat.id Executive Dashboard</title>
 </svelte:head>
 
 <div class="space-y-6">
@@ -103,13 +103,13 @@
 	<div class="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
 		<div class="space-y-2.5">
 			<span class="pill-label pill-cobalt">
-				Human-in-the-Loop · Carousel Studio
+				Divisi Designer · Studio Carousel Instagram
 			</span>
 			<h1 class="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em] leading-[1.1]" style="color: var(--ink-primary);">
-				Antrean konten <span class="stabilo-mark">siap tayang.</span>
+				Meja kerja Designer, <span class="stabilo-mark">siap kamu ACC.</span>
 			</h1>
 			<p class="text-sm max-w-2xl leading-relaxed" style="color: var(--ink-muted);">
-				Review draft dari agent, rapihin urutan slide &amp; jadwal, lalu set ke Ready supaya siap diposting ke Instagram.
+				Pantau setoran draft dari tim Designer, cek urutan slide &amp; jadwal, lalu ACC ke Ready supaya siap tayang di Instagram.
 			</p>
 		</div>
 		<div class="flex items-center gap-2 shrink-0">
@@ -124,16 +124,16 @@
 		</div>
 	</div>
 
-	<!-- Dark Ink AI Agent Pipeline Strip (adapted from Figma Section 03) -->
+	<!-- Dark Ink Designer Pipeline Strip (adapted from Figma Section 03) -->
 	{#if stats}
 		<section
 			class="rounded-2xl p-4 sm:p-5 border"
 			style="background-color: var(--bg-dark-strip); border-color: var(--border-dark);"
-			aria-label="Alur produksi AI agent"
+			aria-label="Alur kerja tim Designer"
 		>
 			<div class="flex flex-wrap items-center justify-between gap-2 mb-3.5">
 				<p class="text-[11px] font-bold uppercase tracking-[0.08em] text-[#93C5FD]">
-					Alur Produksi AI Agent · Human-in-the-Loop
+					Alur Kerja Tim Designer · Menunggu ACC Manager
 				</p>
 				<p class="font-mono text-[11px] text-slate-300 tabular-nums">
 					{stats.total_carousels} carousel • {stats.total_slides} slide • {formatBytes(stats.total_storage_bytes)}
@@ -141,7 +141,7 @@
 			</div>
 
 			<div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2.5 sm:gap-3">
-				<!-- 1. Draft Agent -->
+				<!-- 1. Draft Designer -->
 				<button
 					type="button"
 					onclick={() => selectTab('draft')}
@@ -149,13 +149,13 @@
 					style="background-color: var(--bg-dark-card); border-color: var(--border-dark);"
 				>
 					<div class="flex items-center justify-between gap-2">
-						<span class="text-xs font-bold text-white">1. Draft Agent</span>
+						<span class="text-xs font-bold text-white">1. Draft Designer</span>
 						<span class="text-lg font-extrabold tabular-nums text-white">{stats.by_status.draft}</span>
 					</div>
-					<p class="mt-1 text-[11px] text-slate-400">Draft dari agent</p>
+					<p class="mt-1 text-[11px] text-slate-400">Draft dari Designer</p>
 				</button>
 
-				<!-- 2. Permission / Review (Stabilo Highlighted per Figma!) -->
+				<!-- 2. Cek Manager (Stabilo Highlighted per Figma!) -->
 				<button
 					type="button"
 					onclick={() => selectTab('in_review')}
@@ -164,30 +164,30 @@
 						: 'bg-[#1E293B] border-[#334155] text-white hover:border-[#FEF08A]/70'} {activeTab === 'in_review' ? 'ring-2 ring-[#FEF08A] ring-offset-2 ring-offset-[#0F172A]' : ''}"
 				>
 					<div class="flex items-center justify-between gap-2">
-						<span class="text-xs font-bold">2. Review (Lu)</span>
+						<span class="text-xs font-bold">2. Cek Manager</span>
 						<span class="text-lg font-extrabold tabular-nums">{stats.by_status.in_review}</span>
 					</div>
 					<p class="mt-1 text-[11px] {stats.by_status.in_review > 0 ? 'text-[#0F172A]/80 font-medium' : 'text-[#FEF08A]/90'}">
-						Approve ide &amp; slide
+						ACC ide &amp; slide
 					</p>
 				</button>
 
-				<!-- 3. Ready Queue (Cobalt Highlighted per Figma!) -->
+				<!-- 3. Siap Tayang (Cobalt Highlighted per Figma!) -->
 				<button
 					type="button"
 					onclick={() => selectTab('ready')}
 					class="text-left rounded-xl p-3.5 transition-all cursor-pointer border border-[#3B82F6] bg-[#2563EB] text-white hover:bg-[#1D4ED8] {activeTab === 'ready' ? 'ring-2 ring-[#93C5FD] ring-offset-2 ring-offset-[#0F172A]' : ''}"
 				>
 					<div class="flex items-center justify-between gap-2">
-						<span class="text-xs font-bold">3. Ready Queue</span>
+						<span class="text-xs font-bold">3. Siap Tayang</span>
 						<span class="text-lg font-extrabold tabular-nums">{stats.by_status.ready}</span>
 					</div>
 					<p class="mt-1 text-[11px] text-blue-100">
-						{stats.ready_due_count > 0 ? `${stats.ready_due_count} siap tayang sekarang` : 'Siap diambil agent'}
+						{stats.ready_due_count > 0 ? `${stats.ready_due_count} siap tayang sekarang` : 'Siap dijadwalkan tayang'}
 					</p>
 				</button>
 
-				<!-- 4. Publishing + Failed Alert -->
+				<!-- 4. Proses Post + Failed Alert -->
 				<button
 					type="button"
 					onclick={() => selectTab(stats && stats.by_status.failed > 0 ? 'failed' : 'publishing')}
@@ -195,7 +195,7 @@
 					style="background-color: var(--bg-dark-card); border-color: var(--border-dark);"
 				>
 					<div class="flex items-center justify-between gap-2">
-						<span class="text-xs font-bold text-white">4. Publishing</span>
+						<span class="text-xs font-bold text-white">4. Proses Post</span>
 						<span class="text-lg font-extrabold tabular-nums text-white">{stats.by_status.publishing}</span>
 					</div>
 					{#if stats.by_status.failed + stats.stuck_publishing_count > 0}
@@ -208,7 +208,7 @@
 					{/if}
 				</button>
 
-				<!-- 5. Published -->
+				<!-- 5. Sudah Tayang -->
 				<button
 					type="button"
 					onclick={() => selectTab('published')}
@@ -216,7 +216,7 @@
 					style="background-color: var(--bg-dark-card); border-color: var(--border-dark);"
 				>
 					<div class="flex items-center justify-between gap-2">
-						<span class="text-xs font-bold text-white">5. Published</span>
+						<span class="text-xs font-bold text-white">5. Sudah Tayang</span>
 						<span class="text-lg font-extrabold tabular-nums text-emerald-400">{stats.by_status.published}</span>
 					</div>
 					<p class="mt-1 text-[11px] text-slate-400">Selesai tayang di IG</p>

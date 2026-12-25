@@ -168,19 +168,19 @@ curl -sS -X POST "${apiBase}/api/v1/research" \\
 </script>
 
 <svelte:head>
-	<title>API Keys — diformat.id Dashboard</title>
+	<title>Integrasi &amp; API Keys — diformat.id</title>
 </svelte:head>
 
 <div class="space-y-6">
 	<div class="space-y-2.5">
 		<span class="pill-label pill-cobalt">
-			Bearer Authentication · Agent Access
+			Integrasi · Bearer Auth &amp; Otomasi
 		</span>
 		<h1 class="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em] leading-[1.1]" style="color: var(--ink-primary);">
-			API Keys &amp; <span class="stabilo-mark">integrasi agent.</span>
+			API Keys &amp; <span class="stabilo-mark">integrasi eksternal.</span>
 		</h1>
 		<p class="text-sm max-w-2xl leading-relaxed" style="color: var(--ink-muted);">
-			Buat Bearer API Key terpisah untuk setiap agent generator atau scheduler auto-post Instagram dengan scope granular.
+			Kelola token Bearer untuk menghubungkan bot/pekerja eksternal, n8n, atau scheduler auto-post dengan izin scope terpisah.
 		</p>
 	</div>
 

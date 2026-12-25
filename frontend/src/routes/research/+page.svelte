@@ -123,7 +123,7 @@
 </script>
 
 <svelte:head>
-	<title>Research &amp; Ide — diformat.id Dashboard</title>
+	<title>Researcher — diformat.id Executive Dashboard</title>
 </svelte:head>
 
 <div class="space-y-6">
@@ -131,13 +131,13 @@
 		<div class="space-y-2">
 			<span class="pill-label pill-cobalt">
 				<Lightbulb class="h-3.5 w-3.5" />
-				Content Flywheel · Research &amp; Ide
+				Divisi Researcher · Riset &amp; Studi Kasus
 			</span>
 			<h1 class="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em] leading-[1.1]" style="color: var(--ink-primary);">
-				Ide konten dari <span class="stabilo-mark">kasus nyata.</span>
+				Setoran ide dari <span class="stabilo-mark">Researcher.</span>
 			</h1>
 			<p class="text-sm max-w-2xl" style="color: var(--ink-muted);">
-				Kumpulan studi kasus anonim (0% PII) dari order selesai dan ide manual yang siap dipromosikan menjadi Draft Carousel Instagram.
+				Kumpulan studi kasus anonim (0% data pribadi) dan temuan tim Researcher yang siap kamu ACC dan teruskan ke tim Designer.
 			</p>
 		</div>
 		<button type="button" onclick={() => (showCreateModal = true)} class="btn-cobalt shrink-0">
@@ -264,12 +264,12 @@
 
 							{#if idea.promoted_carousel_id}
 								<a href="/carousels/{idea.promoted_carousel_id}" class="btn-ghost text-[11px] py-1 px-2.5">
-									Lihat Draft Carousel
+									Lihat Meja Designer
 									<ArrowRight class="h-3 w-3" />
 								</a>
 							{:else if idea.status !== 'rejected'}
 								<button type="button" disabled={busyId === idea.id} onclick={() => promoteToCarousel(idea)} class="btn-cobalt text-[11px] py-1.5 px-3">
-									Jadikan Draft Carousel →
+									Teruskan ke Designer →
 								</button>
 							{/if}
 

@@ -1,7 +1,12 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { api } from '#lib/api.ts';
-	import { formatRelativeTime, GATE_TYPE_META } from '#lib/format.ts';
+	import {
+		formatRelativeTime,
+		formatReporterName,
+		GATE_TYPE_META,
+		permissionEntityHref
+	} from '#lib/format.ts';
 	import { inbox } from '#lib/stores/inbox.svelte.ts';
 	import { toast } from '#lib/stores/toast.svelte.ts';
 	import type { PermissionRequest } from '#lib/types.ts';
@@ -21,12 +26,6 @@
 	let decisionNotes = $state<Record<string, string>>({});
 	let busyId = $state<string | null>(null);
 
-	function entityHref(item: PermissionRequest): string {
-		if (item.entity_type === 'order') return `/orders/${item.entity_id}`;
-		if (item.entity_type === 'carousel') return `/carousels/${item.entity_id}`;
-		return '/research';
-	}
-
 	async function loadItems() {
 		loading = true;
 		try {
@@ -37,7 +36,7 @@
 			items = res.items;
 			inbox.setPendingCount(res.pending_count);
 		} catch (err) {
-			toast.error(err instanceof Error ? err.message : 'Gagal memuat Inbox Permission');
+			toast.error(err instanceof Error ? err.message : 'Gagal memuat pusat persetujuan');
 		} finally {
 			loading = false;
 		}
@@ -46,7 +45,7 @@
 	async function decide(item: PermissionRequest, decision: 'approve' | 'reject') {
 		busyId = item.id;
 		try {
-			await api.decidePermission(item.id, decision, decisionNotes[item.id]);
+			await inbox.decideAndRefresh(item.id, decision, decisionNotes[item.id]);
 			toast.success(
 				decision === 'approve'
 					? `"${item.title}" disetujui!`
@@ -66,7 +65,7 @@
 </script>
 
 <svelte:head>
-	<title>Inbox Permission — diformat.id Dashboard</title>
+	<title>Notifikasi &amp; Persetujuan — diformat.id</title>
 </svelte:head>
 
 <div class="space-y-6">
@@ -74,13 +73,13 @@
 		<div class="space-y-2">
 			<span class="pill-label pill-cobalt">
 				<ShieldCheck class="h-3.5 w-3.5" />
-				Human-in-the-Loop · Unified Approvals
+				Executive Desk · Laporan Masuk dari Tim
 			</span>
 			<h1 class="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em] leading-[1.1]" style="color: var(--ink-primary);">
-				Inbox <span class="stabilo-mark">Permission.</span>
+				Laporan &amp; izin dari <span class="stabilo-mark">tim kamu.</span>
 			</h1>
 			<p class="text-sm max-w-2xl" style="color: var(--ink-muted);">
-				Satu kotak masuk untuk menyetujui Quote &amp; Panduan, Outline sebelum build <code>.docx</code>, hasil QA, Studi Kasus Riset, dan Carousel IG.
+				Semua permintaan ACC dari Workers, Researcher, dan Designer terkumpul di sini. Cukup cek ringkasannya lalu klik ACC atau Minta Revisi.
 			</p>
 		</div>
 		<button type="button" onclick={() => loadItems()} class="btn-ghost shrink-0">
@@ -111,26 +110,26 @@
 			{/each}
 		</div>
 
-		<select class="archival-input md:w-56" bind:value={gateFilter} onchange={() => loadItems()}>
-			<option value="all">Semua Jenis Gerbang</option>
-			<option value="order_quote">Order Quote &amp; Panduan</option>
-			<option value="order_outline">Outline Gate</option>
-			<option value="order_qa">QA Review Gate</option>
-			<option value="research_idea">Research &amp; Flywheel</option>
-			<option value="carousel_publish">Carousel IG Review</option>
+		<select class="archival-input md:w-64" bind:value={gateFilter} onchange={() => loadItems()}>
+			<option value="all">Semua Divisi &amp; Laporan</option>
+			<option value="order_quote">Workers — Quote &amp; Panduan</option>
+			<option value="order_outline">Workers — Izin Outline</option>
+			<option value="order_qa">Workers — Laporan QA</option>
+			<option value="research_idea">Researcher — Ide Konten</option>
+			<option value="carousel_publish">Designer — Review Carousel</option>
 		</select>
 	</div>
 
 	{#if loading}
 		<div class="paper-card p-8 text-center text-sm" style="color: var(--ink-muted);">
-			Memuat antrean approval...
+			Memuat laporan tim...
 		</div>
 	{:else if items.length === 0}
 		<div class="paper-card p-10 text-center space-y-2">
 			<Inbox class="h-8 w-8 mx-auto" style="color: var(--ink-muted);" />
-			<h2 class="font-extrabold text-base" style="color: var(--ink-primary);">Inbox bersih!</h2>
+			<h2 class="font-extrabold text-base" style="color: var(--ink-primary);">Semua laporan beres!</h2>
 			<p class="text-sm" style="color: var(--ink-muted);">
-				Tidak ada permintaan approval di filter <strong>{statusFilter}</strong>.
+				Tidak ada permintaan ACC di filter <strong>{statusFilter}</strong>.
 			</p>
 		</div>
 	{:else}
@@ -146,8 +145,11 @@
 								<span class="pill-label text-[10px]" style="background-color: var(--bg-subtle); color: var(--ink-secondary);">
 									{item.status}
 								</span>
+								<span class="text-xs font-semibold" style="color: var(--accent-text);">
+									Dari: {formatReporterName(item.created_by, item.gate_type)}
+								</span>
 								<span class="text-xs" style="color: var(--ink-muted);">
-									{item.created_by} · {formatRelativeTime(item.created_at)}
+									· {formatRelativeTime(item.created_at)}
 								</span>
 							</div>
 							<h2 class="text-base sm:text-lg font-extrabold" style="color: var(--ink-primary);">
@@ -158,14 +160,19 @@
 							</p>
 						</div>
 
-						<a href={entityHref(item)} class="btn-ghost text-xs py-1.5 px-3 shrink-0">
+						<a href={permissionEntityHref(item.entity_type, item.entity_id)} class="btn-ghost text-xs py-1.5 px-3 shrink-0">
 							Buka Item
 							<ExternalLink class="h-3.5 w-3.5" />
 						</a>
 					</div>
 
-					<!-- Payload Preview -->
-					<pre class="rounded-xl border border-[#334155] bg-[#0F172A] text-slate-200 p-3.5 text-[11px] font-mono overflow-x-auto max-h-56">{JSON.stringify(item.payload, null, 2)}</pre>
+					<!-- Collapsible Technical Payload Preview -->
+					<details class="rounded-xl border overflow-hidden" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+						<summary class="px-3.5 py-2 text-xs font-bold cursor-pointer select-none" style="color: var(--ink-secondary);">
+							Detail teknis laporan (JSON)
+						</summary>
+						<pre class="border-t border-[#334155] bg-[#0F172A] text-slate-200 p-3.5 text-[11px] font-mono overflow-x-auto max-h-56">{JSON.stringify(item.payload, null, 2)}</pre>
+					</details>
 
 					{#if item.status === 'pending'}
 						<div class="flex flex-col sm:flex-row gap-2.5 pt-1">

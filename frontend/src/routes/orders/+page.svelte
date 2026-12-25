@@ -152,7 +152,7 @@
 </script>
 
 <svelte:head>
-	<title>Orders &amp; Docs — diformat.id Dashboard</title>
+	<title>Workers — diformat.id Executive Dashboard</title>
 </svelte:head>
 
 <div class="space-y-6">
@@ -161,13 +161,13 @@
 		<div class="space-y-2">
 			<span class="pill-label pill-cobalt">
 				<FileText class="h-3.5 w-3.5" />
-				Orders &amp; Document Production
+				Divisi Workers · Produksi Laporan &amp; Dokumen
 			</span>
 			<h1 class="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em] leading-[1.1]" style="color: var(--ink-primary);">
-				Pipeline laporan <span class="stabilo-mark">semi-otomatis.</span>
+				Laporan kerja <span class="stabilo-mark">tim Workers.</span>
 			</h1>
 			<p class="text-sm max-w-2xl" style="color: var(--ink-muted);">
-				Agent 1–3 menyiapkan ekstraksi panduan, quote WA, outline, file .docx presisi, dan QA check—Eksekutif pegang tombol Approve di setiap gerbang.
+				Tim Workers menyiapkan analisis panduan, estimasi WA, outline, file .docx presisi, dan cek QA—kamu sebagai Manager pegang tombol ACC di setiap tahap.
 			</p>
 		</div>
 		<div class="flex flex-wrap items-center gap-2 shrink-0">
@@ -191,7 +191,7 @@
 			<div class="flex items-center gap-2">
 				<Sparkles class="h-4 w-4 text-[#FEF08A]" />
 				<span class="text-[11px] font-bold uppercase tracking-[0.08em] text-[#93C5FD]">
-					7-Stage Order Pipeline · Klik tahap untuk filter
+					7 Tahap Produksi Tim Workers · Klik tahap untuk filter
 				</span>
 			</div>
 			{#if stats}
@@ -430,7 +430,7 @@
 						Batal
 					</button>
 					<button type="submit" class="btn-cobalt" disabled={creating}>
-						{creating ? 'Memproses Agent 1...' : 'Simpan & Jalankan Agent 1'}
+						{creating ? 'Menugaskan Workers...' : 'Simpan & Tugaskan Workers'}
 					</button>
 				</div>
 			</form>

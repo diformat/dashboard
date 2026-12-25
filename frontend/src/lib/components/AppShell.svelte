@@ -3,22 +3,36 @@
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { api, getApiBaseUrl } from '#lib/api.ts';
+	import {
+		formatRelativeTime,
+		formatReporterName,
+		GATE_TYPE_META,
+		permissionEntityHref
+	} from '#lib/format.ts';
 	import { auth } from '#lib/stores/auth.svelte.ts';
 	import { inbox } from '#lib/stores/inbox.svelte.ts';
 	import { theme } from '#lib/stores/theme.svelte.ts';
 	import { toast } from '#lib/stores/toast.svelte.ts';
 	import DiformatLogo from './DiformatLogo.svelte';
 	import {
-		Layers,
-		Inbox,
-		FileText,
-		Lightbulb,
-		KeyRound,
+		Bell,
 		BookOpen,
-		Sun,
-		Moon,
+		Briefcase,
+		CheckCircle2,
+		ChevronRight,
+		Compass,
+		ExternalLink,
+		Globe,
+		KeyRound,
 		LogOut,
+		Menu,
+		Moon,
+		Palette,
+		PanelLeftClose,
+		PanelLeftOpen,
+		RefreshCw,
 		ShieldCheck,
+		Sun,
 		X
 	} from 'lucide-svelte';
 	import type { Snippet } from 'svelte';
@@ -29,6 +43,13 @@
 
 	let { children }: Props = $props();
 
+	const SIDEBAR_STORAGE_KEY = 'diformat_sidebar_collapsed';
+
+	let collapsed = $state(false);
+	let mobileDrawerOpen = $state(false);
+	let notifOpen = $state(false);
+	let busyNotifId = $state<string | null>(null);
+
 	let showPasswordModal = $state(false);
 	let currentPassword = $state('');
 	let newPassword = $state('');
@@ -37,11 +58,77 @@
 	const apiDocsUrl = $derived(`${getApiBaseUrl()}/docs`);
 	const pathname = $derived(page.url.pathname);
 
+	const isWorkersActive = $derived(pathname.startsWith('/orders'));
+	const isDesignerActive = $derived(pathname === '/' || pathname.startsWith('/carousels'));
+	const isResearcherActive = $derived(pathname.startsWith('/research'));
+	const isKeysActive = $derived(pathname.startsWith('/keys'));
+	const isInboxActive = $derived(pathname.startsWith('/inbox'));
+
+	const breadcrumb = $derived.by(() => {
+		if (isWorkersActive) {
+			return {
+				group: 'Tim Pekerja',
+				current: pathname.startsWith('/orders/') ? 'Workers · Detail Order' : 'Workers'
+			};
+		}
+		if (isResearcherActive) {
+			return { group: 'Tim Pekerja', current: 'Researcher' };
+		}
+		if (isKeysActive) {
+			return { group: 'Integrasi & API', current: 'API Keys & Token' };
+		}
+		if (isInboxActive) {
+			return { group: 'Executive', current: 'Notifikasi & Persetujuan' };
+		}
+		return {
+			group: 'Tim Pekerja',
+			current: pathname.startsWith('/carousels/') ? 'Designer · Studio Slide' : 'Designer'
+		};
+	});
+
 	onMount(() => {
+		try {
+			collapsed = localStorage.getItem(SIDEBAR_STORAGE_KEY) === '1';
+		} catch {
+			collapsed = false;
+		}
 		if (auth.user) {
 			inbox.refresh();
 		}
 	});
+
+	function toggleSidebarCollapse() {
+		collapsed = !collapsed;
+		try {
+			localStorage.setItem(SIDEBAR_STORAGE_KEY, collapsed ? '1' : '0');
+		} catch {
+			// ignore storage failure
+		}
+	}
+
+	function closeOverlays() {
+		notifOpen = false;
+		mobileDrawerOpen = false;
+	}
+
+	function handleWindowKeydown(e: KeyboardEvent) {
+		if (e.key === 'Escape') {
+			notifOpen = false;
+			mobileDrawerOpen = false;
+		}
+	}
+
+	async function handleQuickApprove(id: string, title: string) {
+		busyNotifId = id;
+		try {
+			await inbox.decideAndRefresh(id, 'approve');
+			toast.success(`"${title}" sudah di-ACC!`);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal memberi ACC');
+		} finally {
+			busyNotifId = null;
+		}
+	}
 
 	function handleLogout() {
 		auth.logout();
@@ -65,87 +152,423 @@
 	}
 </script>
 
-<div class="min-h-screen flex flex-col">
-	<header
-		class="sticky top-0 z-30 border-b backdrop-blur-md"
-		style="background-color: color-mix(in srgb, var(--bg-canvas) 90%, transparent); border-color: var(--border-hairline);"
+<svelte:window onkeydown={handleWindowKeydown} />
+
+<div class="min-h-screen flex" style="background-color: var(--bg-canvas);">
+	<!-- Desktop Cloudflare-style Left Sidebar -->
+	<aside
+		class="hidden lg:flex flex-col shrink-0 sticky top-0 h-screen border-r transition-[width] duration-200 z-20 {collapsed
+			? 'w-[68px]'
+			: 'w-64'}"
+		style="background-color: var(--bg-sidebar); border-color: var(--border-hairline);"
+		aria-label="Sidebar navigasi"
 	>
-		<div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-			<div class="flex items-center gap-5 min-w-0">
-				<a href="/" class="shrink-0 focus:outline-none">
-					<DiformatLogo variant="full" size="md" />
+		<!-- Brand Header -->
+		<div
+			class="h-14 shrink-0 border-b flex items-center {collapsed
+				? 'justify-center px-2'
+				: 'justify-between px-4'}"
+			style="border-color: var(--border-hairline);"
+		>
+			<a href="/" class="shrink-0 focus:outline-none inline-flex items-center gap-2 min-w-0">
+				<DiformatLogo variant={collapsed ? 'mark' : 'full'} size="sm" />
+			</a>
+			{#if !collapsed}
+				<span
+					class="rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.06em] shrink-0"
+					style="background-color: var(--accent-soft); color: var(--accent-text);"
+				>
+					Executive
+				</span>
+			{/if}
+		</div>
+
+		<!-- Grouped Navigation -->
+		<nav class="flex-1 overflow-y-auto px-2.5 py-3.5 space-y-5" aria-label="Menu utama">
+			<!-- Group 1: TIM PEKERJA -->
+			<div class="space-y-1">
+				{#if !collapsed}
+					<p
+						class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]"
+						style="color: var(--ink-muted);"
+					>
+						Tim Pekerja
+					</p>
+				{:else}
+					<div class="mx-2 mb-2 border-t" style="border-color: var(--border-hairline);"></div>
+				{/if}
+
+				<a
+					href="/orders"
+					class="sidebar-link {isWorkersActive ? 'sidebar-link-active' : ''} {collapsed
+						? 'justify-center px-0'
+						: ''}"
+					title={collapsed ? 'Workers — Produksi Laporan' : undefined}
+				>
+					<Briefcase class="h-4 w-4 shrink-0" />
+					{#if !collapsed}
+						<span class="min-w-0 flex-1">
+							<span class="block leading-tight">Workers</span>
+							<span class="block text-[10.5px] font-medium truncate opacity-75">
+								Produksi Laporan
+							</span>
+						</span>
+					{/if}
 				</a>
 
-				<nav class="hidden lg:flex items-center gap-1" aria-label="Navigasi utama">
-					<a
-						href="/"
-						class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold transition-colors whitespace-nowrap"
-						style={pathname === '/' || pathname.startsWith('/carousels')
-							? 'background-color: var(--accent-soft); color: var(--accent-text);'
-							: 'color: var(--ink-secondary);'}
+				<a
+					href="/"
+					class="sidebar-link {isDesignerActive ? 'sidebar-link-active' : ''} {collapsed
+						? 'justify-center px-0'
+						: ''}"
+					title={collapsed ? 'Designer — Carousel Instagram' : undefined}
+				>
+					<Palette class="h-4 w-4 shrink-0" />
+					{#if !collapsed}
+						<span class="min-w-0 flex-1">
+							<span class="block leading-tight">Designer</span>
+							<span class="block text-[10.5px] font-medium truncate opacity-75">
+								Carousel Instagram
+							</span>
+						</span>
+					{/if}
+				</a>
+
+				<a
+					href="/research"
+					class="sidebar-link {isResearcherActive ? 'sidebar-link-active' : ''} {collapsed
+						? 'justify-center px-0'
+						: ''}"
+					title={collapsed ? 'Researcher — Riset & Studi Kasus' : undefined}
+				>
+					<Compass class="h-4 w-4 shrink-0" />
+					{#if !collapsed}
+						<span class="min-w-0 flex-1">
+							<span class="block leading-tight">Researcher</span>
+							<span class="block text-[10.5px] font-medium truncate opacity-75">
+								Riset &amp; Studi Kasus
+							</span>
+						</span>
+					{/if}
+				</a>
+			</div>
+
+			<!-- Group 2: LAYANAN KLIEN -->
+			<div class="space-y-1">
+				{#if !collapsed}
+					<p
+						class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]"
+						style="color: var(--ink-muted);"
 					>
-						<Layers class="h-4 w-4" />
-						Queue
-					</a>
-					<a
-						href="/orders"
-						class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold transition-colors whitespace-nowrap"
-						style={pathname.startsWith('/orders')
-							? 'background-color: var(--accent-soft); color: var(--accent-text);'
-							: 'color: var(--ink-secondary);'}
+						Layanan Klien
+					</p>
+				{:else}
+					<div class="mx-2 mb-2 border-t" style="border-color: var(--border-hairline);"></div>
+				{/if}
+
+				<a
+					href="/order"
+					target="_blank"
+					rel="noopener noreferrer"
+					class="sidebar-link {collapsed ? 'justify-center px-0' : ''}"
+					title={collapsed ? 'Form Order Klien (Publik)' : undefined}
+				>
+					<Globe class="h-4 w-4 shrink-0" />
+					{#if !collapsed}
+						<span class="min-w-0 flex-1">
+							<span class="block leading-tight">Form Order Klien</span>
+							<span class="block text-[10.5px] font-medium truncate opacity-75">
+								Halaman intake publik
+							</span>
+						</span>
+						<ExternalLink class="h-3.5 w-3.5 shrink-0 opacity-60" />
+					{/if}
+				</a>
+			</div>
+
+			<!-- Group 3: INTEGRASI & API -->
+			<div class="space-y-1">
+				{#if !collapsed}
+					<p
+						class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]"
+						style="color: var(--ink-muted);"
 					>
-						<FileText class="h-4 w-4" />
-						Orders &amp; Docs
-					</a>
-					<a
-						href="/inbox"
-						class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold transition-colors whitespace-nowrap"
-						style={pathname.startsWith('/inbox')
-							? 'background-color: var(--accent-soft); color: var(--accent-text);'
-							: 'color: var(--ink-secondary);'}
+						Integrasi &amp; API
+					</p>
+				{:else}
+					<div class="mx-2 mb-2 border-t" style="border-color: var(--border-hairline);"></div>
+				{/if}
+
+				<a
+					href="/keys"
+					class="sidebar-link {isKeysActive ? 'sidebar-link-active' : ''} {collapsed
+						? 'justify-center px-0'
+						: ''}"
+					title={collapsed ? 'API Keys & Token' : undefined}
+				>
+					<KeyRound class="h-4 w-4 shrink-0" />
+					{#if !collapsed}
+						<span class="min-w-0 flex-1">
+							<span class="block leading-tight">API Keys &amp; Token</span>
+							<span class="block text-[10.5px] font-medium truncate opacity-75">
+								Token otomasi &amp; scope
+							</span>
+						</span>
+					{/if}
+				</a>
+
+				<a
+					href={apiDocsUrl}
+					target="_blank"
+					rel="noopener noreferrer"
+					class="sidebar-link {collapsed ? 'justify-center px-0' : ''}"
+					title={collapsed ? 'Dokumentasi API (OpenAPI / Scalar)' : undefined}
+				>
+					<BookOpen class="h-4 w-4 shrink-0" />
+					{#if !collapsed}
+						<span class="min-w-0 flex-1">
+							<span class="block leading-tight">Dokumentasi API</span>
+							<span class="block text-[10.5px] font-medium truncate opacity-75">
+								OpenAPI / Scalar
+							</span>
+						</span>
+						<ExternalLink class="h-3.5 w-3.5 shrink-0 opacity-60" />
+					{/if}
+				</a>
+			</div>
+
+			<!-- Group 4: PENGATURAN -->
+			<div class="space-y-1">
+				{#if !collapsed}
+					<p
+						class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]"
+						style="color: var(--ink-muted);"
 					>
-						<Inbox class="h-4 w-4" />
-						Inbox
+						Pengaturan
+					</p>
+				{:else}
+					<div class="mx-2 mb-2 border-t" style="border-color: var(--border-hairline);"></div>
+				{/if}
+
+				<button
+					type="button"
+					onclick={() => (showPasswordModal = true)}
+					class="sidebar-link w-full text-left {collapsed ? 'justify-center px-0' : ''}"
+					title={collapsed ? 'Keamanan Akun' : undefined}
+				>
+					<ShieldCheck class="h-4 w-4 shrink-0" />
+					{#if !collapsed}
+						<span class="min-w-0 flex-1">
+							<span class="block leading-tight">Keamanan Akun</span>
+							<span class="block text-[10.5px] font-medium truncate opacity-75">
+								Ubah password admin
+							</span>
+						</span>
+					{/if}
+				</button>
+			</div>
+		</nav>
+
+		<!-- Sidebar Collapse Footer -->
+		<div class="shrink-0 border-t p-2.5" style="border-color: var(--border-hairline);">
+			<button
+				type="button"
+				onclick={toggleSidebarCollapse}
+				class="sidebar-link w-full {collapsed ? 'justify-center px-0' : ''}"
+				aria-label={collapsed ? 'Perluas sidebar' : 'Kecilkan sidebar'}
+				title={collapsed ? 'Perluas sidebar' : 'Kecilkan sidebar'}
+			>
+				{#if collapsed}
+					<PanelLeftOpen class="h-4 w-4 shrink-0" />
+				{:else}
+					<PanelLeftClose class="h-4 w-4 shrink-0" />
+					<span class="text-xs font-semibold">Kecilkan Sidebar</span>
+				{/if}
+			</button>
+		</div>
+	</aside>
+
+	<!-- Mobile Slide-Over Drawer -->
+	{#if mobileDrawerOpen}
+		<div class="lg:hidden fixed inset-0 z-50 flex">
+			<button
+				type="button"
+				class="fixed inset-0 bg-[#0F172A]/60 backdrop-blur-xs cursor-default"
+				aria-label="Tutup menu navigasi"
+				onclick={() => (mobileDrawerOpen = false)}
+			></button>
+
+			<aside
+				class="relative z-10 flex flex-col w-72 max-w-[82vw] h-full border-r shadow-2xl"
+				style="background-color: var(--bg-sidebar); border-color: var(--border-hairline);"
+				aria-label="Menu navigasi mobile"
+			>
+				<div
+					class="h-14 shrink-0 border-b px-4 flex items-center justify-between"
+					style="border-color: var(--border-hairline);"
+				>
+					<div class="flex items-center gap-2">
+						<DiformatLogo variant="full" size="sm" />
+						<span
+							class="rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.06em]"
+							style="background-color: var(--accent-soft); color: var(--accent-text);"
+						>
+							Executive
+						</span>
+					</div>
+					<button
+						type="button"
+						onclick={() => (mobileDrawerOpen = false)}
+						class="btn-ghost p-1.5"
+						aria-label="Tutup menu"
+					>
+						<X class="h-4 w-4" />
+					</button>
+				</div>
+
+				<nav class="flex-1 overflow-y-auto px-3 py-4 space-y-5">
+					<div class="space-y-1">
+						<p class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]" style="color: var(--ink-muted);">
+							Tim Pekerja
+						</p>
+						<a href="/orders" onclick={closeOverlays} class="sidebar-link {isWorkersActive ? 'sidebar-link-active' : ''}">
+							<Briefcase class="h-4 w-4 shrink-0" />
+							<span class="min-w-0 flex-1">
+								<span class="block leading-tight">Workers</span>
+								<span class="block text-[10.5px] font-medium opacity-75">Produksi Laporan</span>
+							</span>
+						</a>
+						<a href="/" onclick={closeOverlays} class="sidebar-link {isDesignerActive ? 'sidebar-link-active' : ''}">
+							<Palette class="h-4 w-4 shrink-0" />
+							<span class="min-w-0 flex-1">
+								<span class="block leading-tight">Designer</span>
+								<span class="block text-[10.5px] font-medium opacity-75">Carousel Instagram</span>
+							</span>
+						</a>
+						<a href="/research" onclick={closeOverlays} class="sidebar-link {isResearcherActive ? 'sidebar-link-active' : ''}">
+							<Compass class="h-4 w-4 shrink-0" />
+							<span class="min-w-0 flex-1">
+								<span class="block leading-tight">Researcher</span>
+								<span class="block text-[10.5px] font-medium opacity-75">Riset &amp; Studi Kasus</span>
+							</span>
+						</a>
+					</div>
+
+					<div class="space-y-1">
+						<p class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]" style="color: var(--ink-muted);">
+							Layanan Klien
+						</p>
+						<a href="/order" target="_blank" rel="noopener noreferrer" onclick={closeOverlays} class="sidebar-link">
+							<Globe class="h-4 w-4 shrink-0" />
+							<span class="min-w-0 flex-1">
+								<span class="block leading-tight">Form Order Klien</span>
+								<span class="block text-[10.5px] font-medium opacity-75">Halaman intake publik</span>
+							</span>
+							<ExternalLink class="h-3.5 w-3.5 shrink-0 opacity-60" />
+						</a>
+					</div>
+
+					<div class="space-y-1">
+						<p class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]" style="color: var(--ink-muted);">
+							Integrasi &amp; API
+						</p>
+						<a href="/keys" onclick={closeOverlays} class="sidebar-link {isKeysActive ? 'sidebar-link-active' : ''}">
+							<KeyRound class="h-4 w-4 shrink-0" />
+							<span class="min-w-0 flex-1">
+								<span class="block leading-tight">API Keys &amp; Token</span>
+								<span class="block text-[10.5px] font-medium opacity-75">Token otomasi &amp; scope</span>
+							</span>
+						</a>
+						<a href={apiDocsUrl} target="_blank" rel="noopener noreferrer" onclick={closeOverlays} class="sidebar-link">
+							<BookOpen class="h-4 w-4 shrink-0" />
+							<span class="min-w-0 flex-1">
+								<span class="block leading-tight">Dokumentasi API</span>
+								<span class="block text-[10.5px] font-medium opacity-75">OpenAPI / Scalar</span>
+							</span>
+							<ExternalLink class="h-3.5 w-3.5 shrink-0 opacity-60" />
+						</a>
+					</div>
+
+					<div class="space-y-1">
+						<p class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]" style="color: var(--ink-muted);">
+							Pengaturan
+						</p>
+						<button
+							type="button"
+							onclick={() => {
+								mobileDrawerOpen = false;
+								showPasswordModal = true;
+							}}
+							class="sidebar-link w-full text-left"
+						>
+							<ShieldCheck class="h-4 w-4 shrink-0" />
+							<span class="min-w-0 flex-1">
+								<span class="block leading-tight">Keamanan Akun</span>
+								<span class="block text-[10.5px] font-medium opacity-75">Ubah password admin</span>
+							</span>
+						</button>
+					</div>
+				</nav>
+			</aside>
+		</div>
+	{/if}
+
+	<!-- Right Main Column -->
+	<div class="flex-1 min-w-0 flex flex-col">
+		<!-- Sticky Top Utility Navbar -->
+		<header
+			class="h-14 sticky top-0 z-30 border-b backdrop-blur-md px-4 sm:px-6 flex items-center justify-between gap-3"
+			style="background-color: color-mix(in srgb, var(--bg-canvas) 92%, transparent); border-color: var(--border-hairline);"
+		>
+			<!-- Left: Mobile Menu + Breadcrumb -->
+			<div class="flex items-center gap-2.5 min-w-0">
+				<button
+					type="button"
+					onclick={() => (mobileDrawerOpen = true)}
+					class="lg:hidden btn-ghost p-2 shrink-0"
+					aria-label="Buka menu navigasi"
+				>
+					<Menu class="h-4 w-4" />
+				</button>
+
+				<div class="flex items-center gap-1.5 text-xs sm:text-sm min-w-0 truncate" aria-label="Breadcrumb">
+					<span class="hidden sm:inline font-medium truncate" style="color: var(--ink-muted);">
+						{breadcrumb.group}
+					</span>
+					<ChevronRight class="hidden sm:inline h-3.5 w-3.5 shrink-0" style="color: var(--ink-muted);" />
+					<span class="font-extrabold truncate" style="color: var(--ink-primary);">
+						{breadcrumb.current}
+					</span>
+				</div>
+			</div>
+
+			<!-- Right Utility Cluster -->
+			<div class="flex items-center gap-2 shrink-0">
+				<!-- Top-Right Notification Bell Popover -->
+				<div class="relative">
+					<button
+						type="button"
+						onclick={() => {
+							notifOpen = !notifOpen;
+							if (notifOpen) inbox.refresh();
+						}}
+						class="btn-ghost relative px-2.5 py-2"
+						aria-label="Notifikasi & laporan tim"
+						aria-expanded={notifOpen}
+						title="Notifikasi & Laporan Tim"
+					>
+						<Bell class="h-4 w-4" />
 						{#if inbox.pendingCount > 0}
-							<span class="rounded-full bg-[#FEF08A] text-[#0F172A] px-1.5 py-0.5 text-[10px] font-extrabold leading-none tabular-nums">
+							<span
+								class="rounded-full bg-[#FEF08A] text-[#0F172A] px-1.5 py-0.5 text-[10px] font-extrabold leading-none tabular-nums"
+							>
 								{inbox.pendingCount}
 							</span>
 						{/if}
-					</a>
-					<a
-						href="/research"
-						class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold transition-colors whitespace-nowrap"
-						style={pathname.startsWith('/research')
-							? 'background-color: var(--accent-soft); color: var(--accent-text);'
-							: 'color: var(--ink-secondary);'}
-					>
-						<Lightbulb class="h-4 w-4" />
-						Research &amp; Ide
-					</a>
-					<a
-						href="/keys"
-						class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold transition-colors whitespace-nowrap"
-						style={pathname.startsWith('/keys')
-							? 'background-color: var(--accent-soft); color: var(--accent-text);'
-							: 'color: var(--ink-secondary);'}
-					>
-						<KeyRound class="h-4 w-4" />
-						API Keys
-					</a>
-					<a
-						href={apiDocsUrl}
-						target="_blank"
-						rel="noopener noreferrer"
-						class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold transition-colors hover:opacity-80 whitespace-nowrap"
-						style="color: var(--ink-secondary);"
-					>
-						<BookOpen class="h-4 w-4" />
-						Docs
-					</a>
-				</nav>
-			</div>
+					</button>
 
-			<div class="flex items-center gap-2">
+				</div>
+
 				<button
 					type="button"
 					onclick={() => theme.toggle()}
@@ -168,7 +591,8 @@
 						title="Ubah password admin"
 					>
 						<ShieldCheck class="h-3.5 w-3.5 text-[#2563EB] dark:text-[#93C5FD]" />
-						<span>{auth.user.label}</span>
+						<span class="font-bold">Executive</span>
+						<span class="opacity-60 font-mono text-[10.5px] hidden md:inline">{auth.user.label}</span>
 					</button>
 				{/if}
 
@@ -182,85 +606,133 @@
 					<span class="hidden sm:inline">Sign Out</span>
 				</button>
 			</div>
-		</div>
+		</header>
 
-		<!-- Tablet / Mobile Navigation Strip -->
-		<div class="lg:hidden flex items-center gap-1 px-4 pb-2.5 overflow-x-auto no-scrollbar">
-			<a
-				href="/"
-				class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold shrink-0"
-				style={pathname === '/' || pathname.startsWith('/carousels')
-					? 'background-color: var(--accent-soft); color: var(--accent-text);'
-					: 'color: var(--ink-secondary);'}
-			>
-				<Layers class="h-3.5 w-3.5" />
-				Queue
-			</a>
-			<a
-				href="/orders"
-				class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold shrink-0"
-				style={pathname.startsWith('/orders')
-					? 'background-color: var(--accent-soft); color: var(--accent-text);'
-					: 'color: var(--ink-secondary);'}
-			>
-				<FileText class="h-3.5 w-3.5" />
-				Orders &amp; Docs
-			</a>
-			<a
-				href="/inbox"
-				class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold shrink-0"
-				style={pathname.startsWith('/inbox')
-					? 'background-color: var(--accent-soft); color: var(--accent-text);'
-					: 'color: var(--ink-secondary);'}
-			>
-				<Inbox class="h-3.5 w-3.5" />
-				Inbox
-				{#if inbox.pendingCount > 0}
-					<span class="rounded-full bg-[#FEF08A] text-[#0F172A] px-1.5 py-0.5 text-[10px] font-extrabold leading-none tabular-nums">
-						{inbox.pendingCount}
-					</span>
-				{/if}
-			</a>
-			<a
-				href="/research"
-				class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold shrink-0"
-				style={pathname.startsWith('/research')
-					? 'background-color: var(--accent-soft); color: var(--accent-text);'
-					: 'color: var(--ink-secondary);'}
-			>
-				<Lightbulb class="h-3.5 w-3.5" />
-				Research &amp; Ide
-			</a>
-			<a
-				href="/keys"
-				class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold shrink-0"
-				style={pathname.startsWith('/keys')
-					? 'background-color: var(--accent-soft); color: var(--accent-text);'
-					: 'color: var(--ink-secondary);'}
-			>
-				<KeyRound class="h-3.5 w-3.5" />
-				API Keys
-			</a>
-			<a
-				href={apiDocsUrl}
-				target="_blank"
-				rel="noopener noreferrer"
-				class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold shrink-0"
-				style="color: var(--ink-secondary);"
-			>
-				<BookOpen class="h-3.5 w-3.5" />
-				Docs
-			</a>
-		</div>
-	</header>
+		{#if notifOpen}
+			<button
+				type="button"
+				class="fixed inset-0 z-40 cursor-default"
+				aria-label="Tutup panel notifikasi"
+				onclick={() => (notifOpen = false)}
+			></button>
 
-	<main class="flex-1 mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 py-7">
-		{@render children()}
-	</main>
+			<div
+				class="fixed right-4 sm:right-6 top-[3.75rem] z-50 w-[calc(100vw-2rem)] sm:w-96 paper-card shadow-2xl border overflow-hidden"
+				style="border-color: var(--border-strong);"
+				role="dialog"
+				aria-label="Notifikasi dan laporan tim"
+			>
+				<!-- Popover Header -->
+				<div
+					class="px-4 py-3 border-b flex items-center justify-between gap-2"
+					style="border-color: var(--border-hairline); background-color: var(--bg-elevated);"
+				>
+					<div class="flex items-center gap-2 min-w-0">
+						<h2 class="text-xs font-extrabold uppercase tracking-[0.06em] truncate" style="color: var(--ink-primary);">
+							Notifikasi &amp; Laporan Tim
+						</h2>
+						{#if inbox.pendingCount > 0}
+							<span class="rounded-full bg-[#FEF08A] text-[#0F172A] px-1.5 py-0.5 text-[10px] font-extrabold tabular-nums">
+								{inbox.pendingCount}
+							</span>
+						{/if}
+					</div>
+					<button
+						type="button"
+						onclick={() => inbox.refresh()}
+						class="btn-ghost p-1.5"
+						aria-label="Refresh notifikasi"
+						title="Refresh notifikasi"
+					>
+						<RefreshCw class="h-3.5 w-3.5 {inbox.loading ? 'animate-spin' : ''}" />
+					</button>
+				</div>
 
-	<footer class="border-t py-4 text-center text-xs" style="border-color: var(--border-hairline); color: var(--ink-muted);">
-		diformat.id • Cobalt Fold Workbench — Rust Axum + SQLite + Cloudflare R2
-	</footer>
+				<!-- Popover Body -->
+				<div class="max-h-80 overflow-y-auto divide-y" style="border-color: var(--border-hairline);">
+					{#if inbox.pendingItems.length === 0}
+						<div class="p-6 text-center space-y-1.5">
+							<CheckCircle2 class="h-7 w-7 mx-auto text-emerald-500" />
+							<p class="text-xs font-bold" style="color: var(--ink-primary);">
+								Semua laporan tim sudah beres di-ACC.
+							</p>
+							<p class="text-[11px]" style="color: var(--ink-muted);">
+								Notifikasi baru dari Workers, Designer, dan Researcher akan muncul di sini.
+							</p>
+						</div>
+					{:else}
+						{#each inbox.pendingItems.slice(0, 6) as item (item.id)}
+							<div class="p-3.5 space-y-2" style="border-color: var(--border-hairline);">
+								<div class="flex items-center justify-between gap-2">
+									<span class="rounded-full bg-[#FEF08A] text-[#0F172A] px-2 py-0.5 text-[9.5px] font-extrabold uppercase tracking-[0.06em]">
+										{GATE_TYPE_META[item.gate_type]?.badge ?? item.gate_type}
+									</span>
+									<span class="text-[10.5px] shrink-0" style="color: var(--ink-muted);">
+										{formatRelativeTime(item.created_at)}
+									</span>
+								</div>
+								<div class="space-y-0.5">
+									<p class="text-[10.5px] font-semibold" style="color: var(--accent-text);">
+										Dari: {formatReporterName(item.created_by, item.gate_type)}
+									</p>
+									<p class="text-xs font-extrabold leading-snug" style="color: var(--ink-primary);">
+										{item.title}
+									</p>
+									<p class="text-[11px] line-clamp-2 leading-relaxed" style="color: var(--ink-secondary);">
+										{item.summary}
+									</p>
+								</div>
+								<div class="flex items-center justify-end gap-1.5 pt-0.5">
+									<a
+										href={permissionEntityHref(item.entity_type, item.entity_id)}
+										onclick={() => (notifOpen = false)}
+										class="btn-ghost text-[11px] py-1 px-2.5"
+									>
+										Buka
+									</a>
+									<button
+										type="button"
+										disabled={busyNotifId === item.id}
+										onclick={() => handleQuickApprove(item.id, item.title)}
+										class="btn-cobalt text-[11px] py-1 px-2.5"
+									>
+										<CheckCircle2 class="h-3 w-3" />
+										{busyNotifId === item.id ? 'ACC...' : 'ACC'}
+									</button>
+								</div>
+							</div>
+						{/each}
+					{/if}
+				</div>
+
+				<!-- Popover Footer -->
+				<div
+					class="px-4 py-2.5 border-t text-center"
+					style="border-color: var(--border-hairline); background-color: var(--bg-elevated);"
+				>
+					<a
+						href="/inbox"
+						onclick={() => (notifOpen = false)}
+						class="text-xs font-bold hover:underline"
+						style="color: var(--accent-text);"
+					>
+						Buka Semua di Pusat Persetujuan →
+					</a>
+				</div>
+			</div>
+		{/if}
+
+		<main class="flex-1 w-full max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+			{@render children()}
+		</main>
+
+		<footer
+			class="border-t py-4 text-center text-xs"
+			style="border-color: var(--border-hairline); color: var(--ink-muted);"
+		>
+			diformat.id • Executive Operations Console
+		</footer>
+	</div>
 </div>
 
 {#if showPasswordModal}

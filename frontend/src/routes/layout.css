@@ -14,7 +14,7 @@
 	/* Semantic Light Surfaces */
 	--bg-canvas: #faf9f6;
 	--bg-surface: #ffffff;
-	--bg-sidebar: #ffffff;
+	--bg-sidebar: #fcfbf9;
 	--bg-subtle: #f1f5f9;
 	--bg-elevated: #faf9f6;
 	--bg-dark-strip: #0f172a;
@@ -39,6 +39,9 @@
 	--success: #059669;
 	--success-soft: #ecfdf5;
 	--success-border: #a7f3d0;
+	--scrollbar-thumb: rgba(148, 163, 184, 0.4);
+	--scrollbar-thumb-hover: rgba(37, 99, 235, 0.55);
+	--scrollbar-sidebar-thumb: rgba(148, 163, 184, 0.32);
 	--paper-shadow: 0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -12px rgba(15, 23, 42, 0.08);
 	--paper-shadow-hover: 0 4px 10px -2px rgba(15, 23, 42, 0.06), 0 14px 30px -14px rgba(15, 23, 42, 0.14);
 }
@@ -71,15 +74,45 @@
 	--success: #34d399;
 	--success-soft: rgba(16, 185, 129, 0.14);
 	--success-border: rgba(52, 211, 153, 0.3);
+	--scrollbar-thumb: rgba(100, 116, 139, 0.42);
+	--scrollbar-thumb-hover: rgba(147, 197, 253, 0.55);
+	--scrollbar-sidebar-thumb: rgba(100, 116, 139, 0.35);
 	--paper-shadow: 0 1px 2px rgba(0, 0, 0, 0.35), 0 10px 26px -14px rgba(0, 0, 0, 0.55);
 	--paper-shadow-hover: 0 4px 10px rgba(0, 0, 0, 0.45), 0 16px 34px -14px rgba(0, 0, 0, 0.65);
 }
 
 @layer base {
+	* {
+		scrollbar-width: thin;
+		scrollbar-color: var(--scrollbar-thumb) transparent;
+	}
+
+	*::-webkit-scrollbar {
+		width: 6px;
+		height: 6px;
+	}
+
+	*::-webkit-scrollbar-track {
+		background: transparent;
+	}
+
+	*::-webkit-scrollbar-thumb {
+		background-color: var(--scrollbar-thumb);
+		border-radius: 9999px;
+		border: 1px solid transparent;
+		background-clip: content-box;
+	}
+
+	*::-webkit-scrollbar-thumb:hover {
+		background-color: var(--scrollbar-thumb-hover);
+	}
+
 	html {
 		font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
 		background-color: var(--bg-canvas);
 		color: var(--ink-primary);
+		scrollbar-width: thin;
+		scrollbar-color: var(--scrollbar-thumb) transparent;
 		transition: background-color 0.2s ease, color 0.2s ease;
 	}
 
@@ -269,10 +302,11 @@
 		position: relative;
 		display: flex;
 		align-items: center;
-		gap: 0.65rem;
-		border-radius: 10px;
-		padding: 0.52rem 0.68rem;
-		font-size: 0.84rem;
+		gap: 0.42rem;
+		border-radius: 6px;
+		padding: 0.26rem 0.48rem;
+		font-size: 0.72rem;
+		line-height: 1.2;
 		font-weight: 600;
 		color: var(--ink-secondary);
 		cursor: pointer;
@@ -292,10 +326,10 @@
 	.sidebar-link-active::before {
 		content: '';
 		position: absolute;
-		left: -10px;
+		left: -6px;
 		top: 20%;
 		bottom: 20%;
-		width: 3px;
+		width: 2px;
 		border-radius: 0 3px 3px 0;
 		background-color: var(--accent);
 	}
@@ -303,6 +337,37 @@
 	.sidebar-link-active:hover {
 		background-color: var(--accent-soft);
 		color: var(--accent-text);
+	}
+
+	.sidebar-scroll {
+		scrollbar-width: thin;
+		scrollbar-color: transparent transparent;
+	}
+
+	.sidebar-scroll:hover {
+		scrollbar-color: var(--scrollbar-sidebar-thumb) transparent;
+	}
+
+	.sidebar-scroll::-webkit-scrollbar {
+		width: 4px;
+		height: 4px;
+	}
+
+	.sidebar-scroll::-webkit-scrollbar-track {
+		background: transparent;
+	}
+
+	.sidebar-scroll::-webkit-scrollbar-thumb {
+		background-color: transparent;
+		border-radius: 9999px;
+	}
+
+	.sidebar-scroll:hover::-webkit-scrollbar-thumb {
+		background-color: var(--scrollbar-sidebar-thumb);
+	}
+
+	.sidebar-scroll::-webkit-scrollbar-thumb:hover {
+		background-color: var(--scrollbar-thumb-hover);
 	}
 }
 

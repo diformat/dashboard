@@ -155,47 +155,47 @@
 <svelte:window onkeydown={handleWindowKeydown} />
 
 <div class="min-h-screen flex" style="background-color: var(--bg-canvas);">
-	<!-- Desktop Cloudflare-style Left Sidebar -->
+	<!-- Desktop Cloudflare-style Ultra-Compact Left Sidebar -->
 	<aside
 		class="hidden lg:flex flex-col shrink-0 sticky top-0 h-screen border-r transition-[width] duration-200 z-20 {collapsed
-			? 'w-[68px]'
-			: 'w-64'}"
+			? 'w-[46px]'
+			: 'w-[176px]'}"
 		style="background-color: var(--bg-sidebar); border-color: var(--border-hairline);"
 		aria-label="Sidebar navigasi"
 	>
 		<!-- Brand Header -->
 		<div
-			class="h-14 shrink-0 border-b flex items-center {collapsed
-				? 'justify-center px-2'
-				: 'justify-between px-4'}"
+			class="h-12 shrink-0 border-b flex items-center {collapsed
+				? 'justify-center px-1'
+				: 'justify-between px-2.5'}"
 			style="border-color: var(--border-hairline);"
 		>
-			<a href="/" class="shrink-0 focus:outline-none inline-flex items-center gap-2 min-w-0">
-				<DiformatLogo variant={collapsed ? 'mark' : 'full'} size="sm" />
+			<a href="/" class="shrink-0 focus:outline-none inline-flex items-center gap-1 min-w-0">
+				<DiformatLogo variant={collapsed ? 'mark' : 'full'} size="xs" />
 			</a>
 			{#if !collapsed}
 				<span
-					class="rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.06em] shrink-0"
+					class="rounded px-1 py-0.5 text-[8.5px] font-bold uppercase tracking-[0.06em] shrink-0 leading-none"
 					style="background-color: var(--accent-soft); color: var(--accent-text);"
 				>
-					Executive
+					Exec
 				</span>
 			{/if}
 		</div>
 
 		<!-- Grouped Navigation -->
-		<nav class="flex-1 overflow-y-auto px-2.5 py-3.5 space-y-5" aria-label="Menu utama">
+		<nav class="sidebar-scroll flex-1 overflow-y-auto px-1.5 py-2.5 space-y-3" aria-label="Menu utama">
 			<!-- Group 1: TIM PEKERJA -->
-			<div class="space-y-1">
+			<div class="space-y-0.5">
 				{#if !collapsed}
 					<p
-						class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]"
+						class="px-2 pb-0.5 text-[8.5px] font-extrabold uppercase tracking-[0.1em] opacity-65"
 						style="color: var(--ink-muted);"
 					>
 						Tim Pekerja
 					</p>
 				{:else}
-					<div class="mx-2 mb-2 border-t" style="border-color: var(--border-hairline);"></div>
+					<div class="mx-1.5 mb-1 border-t" style="border-color: var(--border-hairline);"></div>
 				{/if}
 
 				<a
@@ -203,16 +203,11 @@
 					class="sidebar-link {isWorkersActive ? 'sidebar-link-active' : ''} {collapsed
 						? 'justify-center px-0'
 						: ''}"
-					title={collapsed ? 'Workers — Produksi Laporan' : undefined}
+					title="Workers — Produksi Laporan"
 				>
-					<Briefcase class="h-4 w-4 shrink-0" />
+					<Briefcase class="h-3.5 w-3.5 shrink-0" />
 					{#if !collapsed}
-						<span class="min-w-0 flex-1">
-							<span class="block leading-tight">Workers</span>
-							<span class="block text-[10.5px] font-medium truncate opacity-75">
-								Produksi Laporan
-							</span>
-						</span>
+						<span class="truncate">Workers</span>
 					{/if}
 				</a>
 
@@ -221,16 +216,11 @@
 					class="sidebar-link {isDesignerActive ? 'sidebar-link-active' : ''} {collapsed
 						? 'justify-center px-0'
 						: ''}"
-					title={collapsed ? 'Designer — Carousel Instagram' : undefined}
+					title="Designer — Carousel Instagram"
 				>
-					<Palette class="h-4 w-4 shrink-0" />
+					<Palette class="h-3.5 w-3.5 shrink-0" />
 					{#if !collapsed}
-						<span class="min-w-0 flex-1">
-							<span class="block leading-tight">Designer</span>
-							<span class="block text-[10.5px] font-medium truncate opacity-75">
-								Carousel Instagram
-							</span>
-						</span>
+						<span class="truncate">Designer</span>
 					{/if}
 				</a>
 
@@ -239,31 +229,26 @@
 					class="sidebar-link {isResearcherActive ? 'sidebar-link-active' : ''} {collapsed
 						? 'justify-center px-0'
 						: ''}"
-					title={collapsed ? 'Researcher — Riset & Studi Kasus' : undefined}
+					title="Researcher — Riset & Studi Kasus"
 				>
-					<Compass class="h-4 w-4 shrink-0" />
+					<Compass class="h-3.5 w-3.5 shrink-0" />
 					{#if !collapsed}
-						<span class="min-w-0 flex-1">
-							<span class="block leading-tight">Researcher</span>
-							<span class="block text-[10.5px] font-medium truncate opacity-75">
-								Riset &amp; Studi Kasus
-							</span>
-						</span>
+						<span class="truncate">Researcher</span>
 					{/if}
 				</a>
 			</div>
 
 			<!-- Group 2: LAYANAN KLIEN -->
-			<div class="space-y-1">
+			<div class="space-y-0.5">
 				{#if !collapsed}
 					<p
-						class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]"
+						class="px-2 pb-0.5 text-[8.5px] font-extrabold uppercase tracking-[0.1em] opacity-65"
 						style="color: var(--ink-muted);"
 					>
 						Layanan Klien
 					</p>
 				{:else}
-					<div class="mx-2 mb-2 border-t" style="border-color: var(--border-hairline);"></div>
+					<div class="mx-1.5 mb-1 border-t" style="border-color: var(--border-hairline);"></div>
 				{/if}
 
 				<a
@@ -271,32 +256,27 @@
 					target="_blank"
 					rel="noopener noreferrer"
 					class="sidebar-link {collapsed ? 'justify-center px-0' : ''}"
-					title={collapsed ? 'Form Order Klien (Publik)' : undefined}
+					title="Form Order Klien — Halaman intake publik"
 				>
-					<Globe class="h-4 w-4 shrink-0" />
+					<Globe class="h-3.5 w-3.5 shrink-0" />
 					{#if !collapsed}
-						<span class="min-w-0 flex-1">
-							<span class="block leading-tight">Form Order Klien</span>
-							<span class="block text-[10.5px] font-medium truncate opacity-75">
-								Halaman intake publik
-							</span>
-						</span>
-						<ExternalLink class="h-3.5 w-3.5 shrink-0 opacity-60" />
+						<span class="flex-1 truncate">Form Order</span>
+						<ExternalLink class="h-2.5 w-2.5 shrink-0 opacity-55" />
 					{/if}
 				</a>
 			</div>
 
 			<!-- Group 3: INTEGRASI & API -->
-			<div class="space-y-1">
+			<div class="space-y-0.5">
 				{#if !collapsed}
 					<p
-						class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]"
+						class="px-2 pb-0.5 text-[8.5px] font-extrabold uppercase tracking-[0.1em] opacity-65"
 						style="color: var(--ink-muted);"
 					>
 						Integrasi &amp; API
 					</p>
 				{:else}
-					<div class="mx-2 mb-2 border-t" style="border-color: var(--border-hairline);"></div>
+					<div class="mx-1.5 mb-1 border-t" style="border-color: var(--border-hairline);"></div>
 				{/if}
 
 				<a
@@ -304,16 +284,11 @@
 					class="sidebar-link {isKeysActive ? 'sidebar-link-active' : ''} {collapsed
 						? 'justify-center px-0'
 						: ''}"
-					title={collapsed ? 'API Keys & Token' : undefined}
+					title="API Keys — Token otomasi & scope"
 				>
-					<KeyRound class="h-4 w-4 shrink-0" />
+					<KeyRound class="h-3.5 w-3.5 shrink-0" />
 					{#if !collapsed}
-						<span class="min-w-0 flex-1">
-							<span class="block leading-tight">API Keys &amp; Token</span>
-							<span class="block text-[10.5px] font-medium truncate opacity-75">
-								Token otomasi &amp; scope
-							</span>
-						</span>
+						<span class="truncate">API Keys</span>
 					{/if}
 				</a>
 
@@ -322,55 +297,45 @@
 					target="_blank"
 					rel="noopener noreferrer"
 					class="sidebar-link {collapsed ? 'justify-center px-0' : ''}"
-					title={collapsed ? 'Dokumentasi API (OpenAPI / Scalar)' : undefined}
+					title="Docs API — OpenAPI / Scalar"
 				>
-					<BookOpen class="h-4 w-4 shrink-0" />
+					<BookOpen class="h-3.5 w-3.5 shrink-0" />
 					{#if !collapsed}
-						<span class="min-w-0 flex-1">
-							<span class="block leading-tight">Dokumentasi API</span>
-							<span class="block text-[10.5px] font-medium truncate opacity-75">
-								OpenAPI / Scalar
-							</span>
-						</span>
-						<ExternalLink class="h-3.5 w-3.5 shrink-0 opacity-60" />
+						<span class="flex-1 truncate">Docs API</span>
+						<ExternalLink class="h-2.5 w-2.5 shrink-0 opacity-55" />
 					{/if}
 				</a>
 			</div>
 
 			<!-- Group 4: PENGATURAN -->
-			<div class="space-y-1">
+			<div class="space-y-0.5">
 				{#if !collapsed}
 					<p
-						class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]"
+						class="px-2 pb-0.5 text-[8.5px] font-extrabold uppercase tracking-[0.1em] opacity-65"
 						style="color: var(--ink-muted);"
 					>
 						Pengaturan
 					</p>
 				{:else}
-					<div class="mx-2 mb-2 border-t" style="border-color: var(--border-hairline);"></div>
+					<div class="mx-1.5 mb-1 border-t" style="border-color: var(--border-hairline);"></div>
 				{/if}
 
 				<button
 					type="button"
 					onclick={() => (showPasswordModal = true)}
 					class="sidebar-link w-full text-left {collapsed ? 'justify-center px-0' : ''}"
-					title={collapsed ? 'Keamanan Akun' : undefined}
+					title="Keamanan Akun — Ubah password admin"
 				>
-					<ShieldCheck class="h-4 w-4 shrink-0" />
+					<ShieldCheck class="h-3.5 w-3.5 shrink-0" />
 					{#if !collapsed}
-						<span class="min-w-0 flex-1">
-							<span class="block leading-tight">Keamanan Akun</span>
-							<span class="block text-[10.5px] font-medium truncate opacity-75">
-								Ubah password admin
-							</span>
-						</span>
+						<span class="truncate">Keamanan Akun</span>
 					{/if}
 				</button>
 			</div>
 		</nav>
 
 		<!-- Sidebar Collapse Footer -->
-		<div class="shrink-0 border-t p-2.5" style="border-color: var(--border-hairline);">
+		<div class="shrink-0 border-t p-1.5" style="border-color: var(--border-hairline);">
 			<button
 				type="button"
 				onclick={toggleSidebarCollapse}
@@ -379,10 +344,10 @@
 				title={collapsed ? 'Perluas sidebar' : 'Kecilkan sidebar'}
 			>
 				{#if collapsed}
-					<PanelLeftOpen class="h-4 w-4 shrink-0" />
+					<PanelLeftOpen class="h-3.5 w-3.5 shrink-0" />
 				{:else}
-					<PanelLeftClose class="h-4 w-4 shrink-0" />
-					<span class="text-xs font-semibold">Kecilkan Sidebar</span>
+					<PanelLeftClose class="h-3.5 w-3.5 shrink-0" />
+					<span class="text-[11px] font-semibold truncate">Kecilkan</span>
 				{/if}
 			</button>
 		</div>
@@ -399,98 +364,80 @@
 			></button>
 
 			<aside
-				class="relative z-10 flex flex-col w-72 max-w-[82vw] h-full border-r shadow-2xl"
+				class="relative z-10 flex flex-col w-52 max-w-[74vw] h-full border-r shadow-2xl"
 				style="background-color: var(--bg-sidebar); border-color: var(--border-hairline);"
 				aria-label="Menu navigasi mobile"
 			>
 				<div
-					class="h-14 shrink-0 border-b px-4 flex items-center justify-between"
+					class="h-12 shrink-0 border-b px-2.5 flex items-center justify-between"
 					style="border-color: var(--border-hairline);"
 				>
-					<div class="flex items-center gap-2">
-						<DiformatLogo variant="full" size="sm" />
+					<div class="flex items-center gap-1.5 min-w-0">
+						<DiformatLogo variant="full" size="xs" />
 						<span
-							class="rounded-md px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.06em]"
+							class="rounded px-1 py-0.5 text-[8.5px] font-bold uppercase tracking-[0.06em] shrink-0 leading-none"
 							style="background-color: var(--accent-soft); color: var(--accent-text);"
 						>
-							Executive
+							Exec
 						</span>
 					</div>
 					<button
 						type="button"
 						onclick={() => (mobileDrawerOpen = false)}
-						class="btn-ghost p-1.5"
+						class="btn-ghost p-1"
 						aria-label="Tutup menu"
 					>
-						<X class="h-4 w-4" />
+						<X class="h-3.5 w-3.5" />
 					</button>
 				</div>
 
-				<nav class="flex-1 overflow-y-auto px-3 py-4 space-y-5">
-					<div class="space-y-1">
-						<p class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]" style="color: var(--ink-muted);">
+				<nav class="sidebar-scroll flex-1 overflow-y-auto px-1.5 py-2.5 space-y-3">
+					<div class="space-y-0.5">
+						<p class="px-2 pb-0.5 text-[8.5px] font-extrabold uppercase tracking-[0.1em] opacity-65" style="color: var(--ink-muted);">
 							Tim Pekerja
 						</p>
 						<a href="/orders" onclick={closeOverlays} class="sidebar-link {isWorkersActive ? 'sidebar-link-active' : ''}">
-							<Briefcase class="h-4 w-4 shrink-0" />
-							<span class="min-w-0 flex-1">
-								<span class="block leading-tight">Workers</span>
-								<span class="block text-[10.5px] font-medium opacity-75">Produksi Laporan</span>
-							</span>
+							<Briefcase class="h-3.5 w-3.5 shrink-0" />
+							<span class="truncate">Workers</span>
 						</a>
 						<a href="/" onclick={closeOverlays} class="sidebar-link {isDesignerActive ? 'sidebar-link-active' : ''}">
-							<Palette class="h-4 w-4 shrink-0" />
-							<span class="min-w-0 flex-1">
-								<span class="block leading-tight">Designer</span>
-								<span class="block text-[10.5px] font-medium opacity-75">Carousel Instagram</span>
-							</span>
+							<Palette class="h-3.5 w-3.5 shrink-0" />
+							<span class="truncate">Designer</span>
 						</a>
 						<a href="/research" onclick={closeOverlays} class="sidebar-link {isResearcherActive ? 'sidebar-link-active' : ''}">
-							<Compass class="h-4 w-4 shrink-0" />
-							<span class="min-w-0 flex-1">
-								<span class="block leading-tight">Researcher</span>
-								<span class="block text-[10.5px] font-medium opacity-75">Riset &amp; Studi Kasus</span>
-							</span>
+							<Compass class="h-3.5 w-3.5 shrink-0" />
+							<span class="truncate">Researcher</span>
 						</a>
 					</div>
 
-					<div class="space-y-1">
-						<p class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]" style="color: var(--ink-muted);">
+					<div class="space-y-0.5">
+						<p class="px-2 pb-0.5 text-[8.5px] font-extrabold uppercase tracking-[0.1em] opacity-65" style="color: var(--ink-muted);">
 							Layanan Klien
 						</p>
 						<a href="/order" target="_blank" rel="noopener noreferrer" onclick={closeOverlays} class="sidebar-link">
-							<Globe class="h-4 w-4 shrink-0" />
-							<span class="min-w-0 flex-1">
-								<span class="block leading-tight">Form Order Klien</span>
-								<span class="block text-[10.5px] font-medium opacity-75">Halaman intake publik</span>
-							</span>
-							<ExternalLink class="h-3.5 w-3.5 shrink-0 opacity-60" />
+							<Globe class="h-3.5 w-3.5 shrink-0" />
+							<span class="flex-1 truncate">Form Order</span>
+							<ExternalLink class="h-2.5 w-2.5 shrink-0 opacity-55" />
 						</a>
 					</div>
 
-					<div class="space-y-1">
-						<p class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]" style="color: var(--ink-muted);">
+					<div class="space-y-0.5">
+						<p class="px-2 pb-0.5 text-[8.5px] font-extrabold uppercase tracking-[0.1em] opacity-65" style="color: var(--ink-muted);">
 							Integrasi &amp; API
 						</p>
 						<a href="/keys" onclick={closeOverlays} class="sidebar-link {isKeysActive ? 'sidebar-link-active' : ''}">
-							<KeyRound class="h-4 w-4 shrink-0" />
-							<span class="min-w-0 flex-1">
-								<span class="block leading-tight">API Keys &amp; Token</span>
-								<span class="block text-[10.5px] font-medium opacity-75">Token otomasi &amp; scope</span>
-							</span>
+							<KeyRound class="h-3.5 w-3.5 shrink-0" />
+							<span class="truncate">API Keys</span>
 						</a>
 						<a href={apiDocsUrl} target="_blank" rel="noopener noreferrer" onclick={closeOverlays} class="sidebar-link">
-							<BookOpen class="h-4 w-4 shrink-0" />
-							<span class="min-w-0 flex-1">
-								<span class="block leading-tight">Dokumentasi API</span>
-								<span class="block text-[10.5px] font-medium opacity-75">OpenAPI / Scalar</span>
-							</span>
-							<ExternalLink class="h-3.5 w-3.5 shrink-0 opacity-60" />
+							<BookOpen class="h-3.5 w-3.5 shrink-0" />
+							<span class="flex-1 truncate">Docs API</span>
+							<ExternalLink class="h-2.5 w-2.5 shrink-0 opacity-55" />
 						</a>
 					</div>
 
-					<div class="space-y-1">
-						<p class="px-2.5 pb-1 text-[10px] font-extrabold uppercase tracking-[0.1em]" style="color: var(--ink-muted);">
+					<div class="space-y-0.5">
+						<p class="px-2 pb-0.5 text-[8.5px] font-extrabold uppercase tracking-[0.1em] opacity-65" style="color: var(--ink-muted);">
 							Pengaturan
 						</p>
 						<button
@@ -501,11 +448,8 @@
 							}}
 							class="sidebar-link w-full text-left"
 						>
-							<ShieldCheck class="h-4 w-4 shrink-0" />
-							<span class="min-w-0 flex-1">
-								<span class="block leading-tight">Keamanan Akun</span>
-								<span class="block text-[10.5px] font-medium opacity-75">Ubah password admin</span>
-							</span>
+							<ShieldCheck class="h-3.5 w-3.5 shrink-0" />
+							<span class="truncate">Keamanan Akun</span>
 						</button>
 					</div>
 				</nav>
@@ -517,7 +461,7 @@
 	<div class="flex-1 min-w-0 flex flex-col">
 		<!-- Sticky Top Utility Navbar -->
 		<header
-			class="h-14 sticky top-0 z-30 border-b backdrop-blur-md px-4 sm:px-6 flex items-center justify-between gap-3"
+			class="h-12 sticky top-0 z-30 border-b backdrop-blur-md px-4 sm:px-6 flex items-center justify-between gap-3"
 			style="background-color: color-mix(in srgb, var(--bg-canvas) 92%, transparent); border-color: var(--border-hairline);"
 		>
 			<!-- Left: Mobile Menu + Breadcrumb -->
@@ -617,7 +561,7 @@
 			></button>
 
 			<div
-				class="fixed right-4 sm:right-6 top-[3.75rem] z-50 w-[calc(100vw-2rem)] sm:w-96 paper-card shadow-2xl border overflow-hidden"
+				class="fixed right-4 sm:right-6 top-[3.25rem] z-50 w-[calc(100vw-2rem)] sm:w-96 paper-card shadow-2xl border overflow-hidden"
 				style="border-color: var(--border-strong);"
 				role="dialog"
 				aria-label="Notifikasi dan laporan tim"

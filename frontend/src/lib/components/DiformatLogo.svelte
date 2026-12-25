@@ -1,17 +1,17 @@
 <script lang="ts">
 	interface Props {
 		variant?: 'mark' | 'full' | 'ig-avatar';
-		size?: 'sm' | 'md' | 'lg';
+		size?: 'xs' | 'sm' | 'md' | 'lg';
 		invert?: boolean;
 	}
 
 	let { variant = 'full', size = 'md', invert = false }: Props = $props();
 
-	const markHeight = $derived(size === 'sm' ? 24 : size === 'lg' ? 40 : 30);
+	const markHeight = $derived(size === 'xs' ? 18 : size === 'sm' ? 24 : size === 'lg' ? 40 : 30);
 	const textClass = $derived(
-		size === 'sm' ? 'text-[17px]' : size === 'lg' ? 'text-[28px]' : 'text-[21px]'
+		size === 'xs' ? 'text-[14px]' : size === 'sm' ? 'text-[17px]' : size === 'lg' ? 'text-[28px]' : 'text-[21px]'
 	);
-	const avatarSize = $derived(size === 'sm' ? 'h-8 w-8' : size === 'lg' ? 'h-12 w-12' : 'h-10 w-10');
+	const avatarSize = $derived(size === 'xs' ? 'h-7 w-7' : size === 'sm' ? 'h-8 w-8' : size === 'lg' ? 'h-12 w-12' : 'h-10 w-10');
 </script>
 
 {#if variant === 'ig-avatar'}
@@ -31,7 +31,7 @@
 		</svg>
 	</span>
 {:else}
-	<span class="inline-flex items-center gap-2.5 select-none">
+	<span class="inline-flex items-center {size === 'xs' ? 'gap-1.5' : 'gap-2.5'} select-none">
 		<!-- Official Cobalt Fold vector mark: chunky "d" + 11.3° tilted document bar with dog-ear fold -->
 		<svg
 			height={markHeight}

@@ -83,19 +83,17 @@
 		class="flex items-center justify-between gap-3 px-4 py-3 border-b"
 		style="border-color: var(--border-hairline); background-color: var(--bg-elevated);"
 	>
-		<div>
-			<h2 class="text-xs font-bold uppercase tracking-wider" style="color: var(--ink-muted);">
-				Instagram Preview
-			</h2>
-		</div>
+		<h2 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
+			Instagram Preview
+		</h2>
 		<div
-			class="inline-flex rounded-lg p-0.5 border text-xs font-semibold"
-			style="border-color: var(--border-hairline); background-color: var(--bg-subtle);"
+			class="inline-flex rounded-lg p-0.5 border text-xs font-bold"
+			style="border-color: var(--border-hairline); background-color: var(--bg-surface);"
 		>
 			<button
 				type="button"
 				onclick={() => onRatioChange?.('4:5')}
-				class="px-2.5 py-1 rounded-md cursor-pointer transition-colors {aspectRatio === '4:5' ? 'bg-amber-500 text-gray-900 shadow-xs' : ''}"
+				class="px-2.5 py-1 rounded-md cursor-pointer transition-colors {aspectRatio === '4:5' ? 'bg-[#2563EB] text-white shadow-xs' : ''}"
 				style={aspectRatio === '4:5' ? '' : 'color: var(--ink-secondary);'}
 			>
 				4:5
@@ -103,7 +101,7 @@
 			<button
 				type="button"
 				onclick={() => onRatioChange?.('1:1')}
-				class="px-2.5 py-1 rounded-md cursor-pointer transition-colors {aspectRatio === '1:1' ? 'bg-amber-500 text-gray-900 shadow-xs' : ''}"
+				class="px-2.5 py-1 rounded-md cursor-pointer transition-colors {aspectRatio === '1:1' ? 'bg-[#2563EB] text-white shadow-xs' : ''}"
 				style={aspectRatio === '1:1' ? '' : 'color: var(--ink-secondary);'}
 			>
 				1:1
@@ -117,23 +115,16 @@
 			class="mx-auto max-w-[380px] rounded-xl border overflow-hidden"
 			style="border-color: var(--border-hairline); background-color: var(--bg-surface);"
 		>
-			<!-- IG Post Header -->
+			<!-- IG Post Header using official Cobalt Fold IG Brand Avatar -->
 			<div class="flex items-center justify-between px-3 py-2.5 border-b" style="border-color: var(--border-hairline);">
 				<div class="flex items-center gap-2.5">
-					<div
-						class="h-8 w-8 rounded-full flex items-center justify-center border shrink-0 overflow-hidden"
-						style="background-color: #FDFBF7; border-color: var(--border-hairline);"
-					>
-						<div class="scale-[0.52] origin-center">
-							<DiformatLogo variant="mark" size="sm" />
-						</div>
-					</div>
+					<DiformatLogo variant="ig-avatar" size="sm" />
 					<div class="leading-tight">
 						<p class="text-[13px] font-bold" style="color: var(--ink-primary);">diformat.id</p>
-						<p class="text-[11px]" style="color: var(--ink-muted);">Archival Carousel Preview</p>
+						<p class="text-[11px]" style="color: var(--ink-muted);">Laporan &amp; Dokumentasi</p>
 					</div>
 				</div>
-				<span class="font-mono text-[11px] font-medium" style="color: var(--ink-muted);">
+				<span class="font-mono text-[11px] font-semibold" style="color: var(--ink-muted);">
 					{aspectRatio}
 				</span>
 			</div>
@@ -150,7 +141,7 @@
 						class="w-full h-full object-cover"
 					/>
 					<span
-						class="absolute top-2.5 right-2.5 rounded-full bg-gray-900/75 px-2.5 py-0.5 text-[11px] font-semibold text-white tabular-nums backdrop-blur-xs"
+						class="absolute top-2.5 right-2.5 rounded-full bg-[#0F172A]/80 px-2.5 py-0.5 text-[11px] font-semibold text-white tabular-nums backdrop-blur-xs"
 					>
 						{activeIndex + 1} / {slides.length}
 					</span>
@@ -160,7 +151,7 @@
 							type="button"
 							onclick={prev}
 							aria-label="Slide sebelumnya"
-							class="absolute left-2 top-1/2 -translate-y-1/2 h-8 w-8 rounded-full bg-white/85 dark:bg-gray-900/80 text-gray-900 dark:text-white flex items-center justify-center shadow-md hover:scale-105 transition cursor-pointer"
+							class="absolute left-2 top-1/2 -translate-y-1/2 h-8 w-8 rounded-full bg-white/90 dark:bg-[#0F172A]/85 text-[#0F172A] dark:text-white flex items-center justify-center shadow-md hover:scale-105 transition cursor-pointer"
 						>
 							<ChevronLeft class="h-4 w-4" />
 						</button>
@@ -168,7 +159,7 @@
 							type="button"
 							onclick={next}
 							aria-label="Slide berikutnya"
-							class="absolute right-2 top-1/2 -translate-y-1/2 h-8 w-8 rounded-full bg-white/85 dark:bg-gray-900/80 text-gray-900 dark:text-white flex items-center justify-center shadow-md hover:scale-105 transition cursor-pointer"
+							class="absolute right-2 top-1/2 -translate-y-1/2 h-8 w-8 rounded-full bg-white/90 dark:bg-[#0F172A]/85 text-[#0F172A] dark:text-white flex items-center justify-center shadow-md hover:scale-105 transition cursor-pointer"
 						>
 							<ChevronRight class="h-4 w-4" />
 						</button>
@@ -196,7 +187,7 @@
 								type="button"
 								onclick={() => (activeIndex = i)}
 								aria-label={`Lihat slide ${i + 1}`}
-								class="h-1.5 rounded-full transition-all cursor-pointer {i === activeIndex ? 'w-3.5 bg-amber-500' : 'w-1.5 bg-gray-300 dark:bg-slate-600'}"
+								class="h-1.5 rounded-full transition-all cursor-pointer {i === activeIndex ? 'w-4 bg-[#2563EB]' : 'w-1.5 bg-slate-300 dark:bg-slate-600'}"
 							></button>
 						{/each}
 					</div>

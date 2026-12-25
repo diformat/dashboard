@@ -31,7 +31,8 @@
 		ImagePlus,
 		ArrowUp,
 		ArrowDown,
-		ExternalLink
+		ExternalLink,
+		Eye
 	} from 'lucide-svelte';
 
 	const id = $derived(page.params.id ?? '');
@@ -256,7 +257,7 @@
 							</span>
 						{/if}
 					</div>
-					<h1 class="text-2xl font-extrabold tracking-tight truncate" style="color: var(--ink-primary);">
+					<h1 class="text-2xl sm:text-[28px] font-extrabold tracking-[-0.025em] truncate" style="color: var(--ink-primary);">
 						{detail.title}
 					</h1>
 				</div>
@@ -267,7 +268,7 @@
 							<Send class="h-4 w-4" />
 							Submit Review
 						</button>
-						<button type="button" onclick={() => changeStatus('ready')} class="btn-amber" disabled={saving}>
+						<button type="button" onclick={() => changeStatus('ready')} class="btn-cobalt" disabled={saving}>
 							<CheckCircle2 class="h-4 w-4" />
 							Approve → Ready
 						</button>
@@ -275,7 +276,7 @@
 						<button type="button" onclick={() => changeStatus('draft')} class="btn-ghost" disabled={saving}>
 							Kembalikan ke Draft
 						</button>
-						<button type="button" onclick={() => changeStatus('ready')} class="btn-amber" disabled={saving}>
+						<button type="button" onclick={() => changeStatus('ready')} class="btn-cobalt" disabled={saving}>
 							<CheckCircle2 class="h-4 w-4" />
 							Approve → Ready
 						</button>
@@ -284,12 +285,12 @@
 							Tarik ke Draft
 						</button>
 					{:else if detail.status === 'publishing' || detail.status === 'failed'}
-						<button type="button" onclick={handleUnlock} class="btn-amber" disabled={saving}>
+						<button type="button" onclick={handleUnlock} class="btn-cobalt" disabled={saving}>
 							<Unlock class="h-4 w-4" />
 							Unlock / Retry → Ready
 						</button>
 					{:else if detail.status === 'archived'}
-						<button type="button" onclick={() => changeStatus('draft')} class="btn-amber" disabled={saving}>
+						<button type="button" onclick={() => changeStatus('draft')} class="btn-cobalt" disabled={saving}>
 							Restore ke Draft
 						</button>
 					{/if}
@@ -309,11 +310,27 @@
 			</div>
 		</div>
 
-		<!-- Alert Banners for Failed / Publishing Lock / Published Link -->
-		{#if detail.status === 'failed'}
+		<!-- Status Callout Banners -->
+		{#if detail.status === 'in_review'}
+			<div class="rounded-xl border border-[#FDE047] bg-[#FEF08A] text-[#0F172A] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+				<div class="flex items-start gap-2.5 text-sm">
+					<Eye class="h-4 w-4 shrink-0 mt-0.5" />
+					<div>
+						<p class="font-bold">Menunggu review lu (Human-in-the-Loop)</p>
+						<p class="text-xs opacity-80 mt-0.5">
+							Cek preview Instagram di kanan &amp; pastikan tidak ada typo atau kata "joki", lalu klik Approve → Ready.
+						</p>
+					</div>
+				</div>
+				<button type="button" onclick={() => changeStatus('ready')} class="btn-cobalt text-xs shrink-0" disabled={saving}>
+					<CheckCircle2 class="h-3.5 w-3.5" />
+					Approve → Ready
+				</button>
+			</div>
+		{:else if detail.status === 'failed'}
 			<div
 				class="rounded-xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-				style="background-color: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 35%, transparent); color: var(--danger);"
+				style="background-color: var(--danger-soft); border-color: var(--danger-border); color: var(--danger);"
 			>
 				<div class="flex items-start gap-2.5 text-sm">
 					<AlertTriangle class="h-4 w-4 shrink-0 mt-0.5" />
@@ -322,7 +339,7 @@
 						<p class="opacity-90 font-mono text-xs mt-0.5">{detail.last_error || 'Unknown error'}</p>
 					</div>
 				</div>
-				<button type="button" onclick={handleUnlock} class="btn-amber text-xs shrink-0">
+				<button type="button" onclick={handleUnlock} class="btn-cobalt text-xs shrink-0">
 					<Unlock class="h-3.5 w-3.5" />
 					Reset ke Ready
 				</button>
@@ -330,7 +347,7 @@
 		{:else if detail.status === 'publishing'}
 			<div
 				class="rounded-xl border px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-				style="background-color: var(--info-soft); border-color: color-mix(in srgb, var(--info) 35%, transparent); color: var(--info);"
+				style="background-color: var(--accent-soft); border-color: var(--accent-soft-border); color: var(--accent-text);"
 			>
 				<div class="flex items-start gap-2.5 text-sm">
 					<Lock class="h-4 w-4 shrink-0 mt-0.5" />
@@ -349,7 +366,7 @@
 		{:else if detail.status === 'published' && detail.ig_permalink}
 			<div
 				class="rounded-xl border px-4 py-3 flex items-center justify-between gap-3 text-sm"
-				style="background-color: var(--success-soft); border-color: color-mix(in srgb, var(--success) 35%, transparent); color: var(--success);"
+				style="background-color: var(--success-soft); border-color: var(--success-border); color: var(--success);"
 			>
 				<span>
 					Published ke Instagram • ID <strong class="font-mono">{detail.ig_post_id}</strong> ({formatShortDate(detail.published_at)})
@@ -367,17 +384,17 @@
 				<!-- Metadata Form -->
 				<form onsubmit={saveMetadata} class="paper-card p-5 space-y-4">
 					<div class="flex items-center justify-between">
-						<h2 class="text-sm font-extrabold uppercase tracking-wider" style="color: var(--ink-muted);">
+						<h2 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
 							Metadata Konten
 						</h2>
-						<button type="submit" class="btn-amber text-xs py-1.5 px-3.5" disabled={saving}>
+						<button type="submit" class="btn-cobalt text-xs py-1.5 px-3.5" disabled={saving}>
 							<Save class="h-3.5 w-3.5" />
 							{saving ? 'Menyimpan...' : 'Save Changes'}
 						</button>
 					</div>
 
 					<div>
-						<label for="edit-title" class="block text-xs font-bold uppercase tracking-wider mb-1" style="color: var(--ink-secondary);">
+						<label for="edit-title" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
 							Judul
 						</label>
 						<input id="edit-title" type="text" class="archival-input" bind:value={title} required />
@@ -385,7 +402,7 @@
 
 					<div>
 						<div class="flex items-center justify-between mb-1">
-							<label for="edit-caption" class="text-xs font-bold uppercase tracking-wider" style="color: var(--ink-secondary);">
+							<label for="edit-caption" class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-secondary);">
 								Caption Instagram
 							</label>
 							<span class="font-mono text-[11px] tabular-nums {caption.length > 2200 ? 'text-red-500 font-bold' : ''}" style={caption.length > 2200 ? '' : 'color: var(--ink-muted);'}>
@@ -397,22 +414,22 @@
 
 					<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
 						<div>
-							<label for="edit-hashtags" class="block text-xs font-bold uppercase tracking-wider mb-1" style="color: var(--ink-secondary);">
+							<label for="edit-hashtags" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
 								Hashtags
 							</label>
-							<input id="edit-hashtags" type="text" class="archival-input" bind:value={hashtagsText} placeholder="#diformat #skripsi" />
+							<input id="edit-hashtags" type="text" class="archival-input" bind:value={hashtagsText} placeholder="#diformat #laporanpkl" />
 						</div>
 						<div>
-							<label for="edit-category" class="block text-xs font-bold uppercase tracking-wider mb-1" style="color: var(--ink-secondary);">
+							<label for="edit-category" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
 								Kategori
 							</label>
-							<input id="edit-category" type="text" class="archival-input" bind:value={category} placeholder="edukasi / tips / promo" />
+							<input id="edit-category" type="text" class="archival-input" bind:value={category} placeholder="tips pkl / before-after / lpj" />
 						</div>
 					</div>
 
 					<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
 						<div>
-							<label for="edit-ratio" class="block text-xs font-bold uppercase tracking-wider mb-1" style="color: var(--ink-secondary);">
+							<label for="edit-ratio" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
 								Aspect Ratio
 							</label>
 							<select id="edit-ratio" class="archival-input" bind:value={aspectRatio}>
@@ -421,7 +438,7 @@
 							</select>
 						</div>
 						<div class="sm:col-span-2">
-							<label for="edit-schedule" class="block text-xs font-bold uppercase tracking-wider mb-1" style="color: var(--ink-secondary);">
+							<label for="edit-schedule" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
 								Jadwal Posting (kosongkan = segera saat Ready)
 							</label>
 							<input id="edit-schedule" type="datetime-local" class="archival-input" bind:value={scheduledLocal} />
@@ -430,13 +447,13 @@
 
 					<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
 						<div>
-							<label for="edit-tags" class="block text-xs font-bold uppercase tracking-wider mb-1" style="color: var(--ink-secondary);">
+							<label for="edit-tags" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
 								Tags
 							</label>
-							<input id="edit-tags" type="text" class="archival-input" bind:value={tagsText} placeholder="word, layout" />
+							<input id="edit-tags" type="text" class="archival-input" bind:value={tagsText} placeholder="margin, romawi, daftar-isi" />
 						</div>
 						<div>
-							<label for="edit-ext" class="block text-xs font-bold uppercase tracking-wider mb-1" style="color: var(--ink-secondary);">
+							<label for="edit-ext" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
 								External ID
 							</label>
 							<input id="edit-ext" type="text" class="archival-input font-mono text-xs" bind:value={externalId} />
@@ -444,7 +461,7 @@
 					</div>
 
 					<div>
-						<label for="edit-notes" class="block text-xs font-bold uppercase tracking-wider mb-1" style="color: var(--ink-secondary);">
+						<label for="edit-notes" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
 							Catatan Internal
 						</label>
 						<textarea id="edit-notes" rows="2" class="archival-input" bind:value={notes}></textarea>
@@ -455,14 +472,14 @@
 				<div class="paper-card p-5 space-y-4">
 					<div class="flex items-center justify-between gap-3">
 						<div>
-							<h2 class="text-sm font-extrabold uppercase tracking-wider" style="color: var(--ink-muted);">
+							<h2 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
 								Slides ({detail.slides.length} / 20)
 							</h2>
 							<p class="text-xs mt-0.5" style="color: var(--ink-muted);">
 								Urutan di sini menjadi urutan swipe carousel saat diambil agent.
 							</p>
 						</div>
-						<label class="btn-amber text-xs py-1.5 px-3 cursor-pointer shrink-0">
+						<label class="btn-cobalt text-xs py-1.5 px-3 cursor-pointer shrink-0">
 							<input
 								type="file"
 								accept="image/png,image/jpeg,image/webp"
@@ -519,7 +536,7 @@
 											</button>
 										</div>
 										<div class="flex items-center justify-between gap-2 pt-0.5">
-											<a href={slide.url} target="_blank" rel="noopener noreferrer" class="font-mono text-[10.5px] truncate underline opacity-75 hover:opacity-100" style="color: var(--ink-secondary);">
+											<a href={slide.url} target="_blank" rel="noopener noreferrer" class="font-mono text-[10.5px] truncate underline opacity-75 hover:opacity-100" style="color: var(--accent-text);">
 												{slide.url}
 											</a>
 											<div class="flex items-center gap-1 shrink-0">
@@ -543,7 +560,7 @@
 
 				<!-- Activity Log -->
 				<div class="paper-card p-5 space-y-4">
-					<h2 class="text-sm font-extrabold uppercase tracking-wider" style="color: var(--ink-muted);">
+					<h2 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
 						Timeline Aktivitas
 					</h2>
 					<ActivityTimeline activities={detail.activities} />
@@ -565,7 +582,7 @@
 {/if}
 
 {#if showDeleteConfirm && detail}
-	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-950/60 backdrop-blur-xs">
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/60 backdrop-blur-xs">
 		<div class="paper-card max-w-md w-full p-6 space-y-4" role="dialog" aria-modal="true">
 			<h2 class="text-lg font-extrabold" style="color: var(--ink-primary);">
 				Hapus Carousel Permanen?

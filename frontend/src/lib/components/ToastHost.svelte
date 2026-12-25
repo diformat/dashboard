@@ -16,7 +16,7 @@
 				{:else if item.kind === 'error'}
 					<AlertCircle class="h-4 w-4 shrink-0 mt-0.5 text-red-500" />
 				{:else}
-					<Info class="h-4 w-4 shrink-0 mt-0.5 text-amber-500" />
+					<Info class="h-4 w-4 shrink-0 mt-0.5 text-[#2563EB] dark:text-[#93C5FD]" />
 				{/if}
 				<span class="flex-1 leading-snug">{item.message}</span>
 				<button

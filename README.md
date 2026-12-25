@@ -55,8 +55,8 @@ Status tambahan:
 - **Dokumentasi Interaktif**: otomatis tersedia di `GET /docs` (Scalar) dan `GET /openapi.json`.
 
 ### Frontend (`frontend/` — SvelteKit 5 + Tailwind CSS v4)
-- **Desain Archival Folder (`diformat.id`)**: mendukung **Light Mode (Cream `#FDFBF7`)** dan **Dark Mode (Charcoal `#111827`)** dengan aksen **Folder Amber `#F59E0B`**.
-- **Queue & Overview (`/`)**: ringkasan metrik, *folder tabs* per status, pencarian, filter kategori, sort jadwal, serta indikator `Due Now` untuk konten yang sudah waktunya tayang.
+- **Desain Cobalt Fold (`diformat.id` V1.0)**: mengikuti brand kit resmi Figma — **Paper `#FAF9F6`**, **Ink `#0F172A`**, **Cobalt `#2563EB`**, **Fold Tint `#93C5FD`**, dan **Stabilo `#FEF08A`**, dengan dukungan Light & Dark Mode.
+- **Queue & Overview (`/`)**: **AI Agent Pipeline Strip** 5 tahap (*Human-in-the-Loop*), filter pills per status, pencarian, filter kategori, sort jadwal, serta indikator `Due Now` untuk konten yang sudah waktunya tayang.
 - **Carousel Workbench (`/carousels/[id]`)**:
   - Editor metadata lengkap (caption dengan counter `2200` karakter, hashtags, kategori, tags, jadwal posting, catatan internal).
   - Upload tambahan slide, ubah `alt_text`, atur urutan naik/turun, dan hapus slide satuan.

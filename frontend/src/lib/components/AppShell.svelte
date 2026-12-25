@@ -57,7 +57,7 @@
 <div class="min-h-screen flex flex-col">
 	<header
 		class="sticky top-0 z-30 border-b backdrop-blur-md"
-		style="background-color: color-mix(in srgb, var(--bg-canvas) 88%, transparent); border-color: var(--border-hairline);"
+		style="background-color: color-mix(in srgb, var(--bg-canvas) 90%, transparent); border-color: var(--border-hairline);"
 	>
 		<div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
 			<div class="flex items-center gap-6 min-w-0">
@@ -108,7 +108,7 @@
 					title={theme.mode === 'dark' ? 'Light mode' : 'Dark mode'}
 				>
 					{#if theme.mode === 'dark'}
-						<Sun class="h-4 w-4 text-amber-400" />
+						<Sun class="h-4 w-4 text-[#93C5FD]" />
 					{:else}
 						<Moon class="h-4 w-4" />
 					{/if}
@@ -121,7 +121,7 @@
 						class="btn-ghost hidden sm:inline-flex text-xs py-1.5 px-2.5"
 						title="Ubah password admin"
 					>
-						<ShieldCheck class="h-3.5 w-3.5 text-amber-500" />
+						<ShieldCheck class="h-3.5 w-3.5 text-[#2563EB] dark:text-[#93C5FD]" />
 						<span>{auth.user.label}</span>
 					</button>
 				{/if}
@@ -173,17 +173,17 @@
 		</div>
 	</header>
 
-	<main class="flex-1 mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 py-6">
+	<main class="flex-1 mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 py-7">
 		{@render children()}
 	</main>
 
 	<footer class="border-t py-4 text-center text-xs" style="border-color: var(--border-hairline); color: var(--ink-muted);">
-		diformat.id Archival Workbench • Backend: Rust Axum + SQLite + Cloudflare R2
+		diformat.id • Cobalt Fold Workbench — Rust Axum + SQLite + Cloudflare R2
 	</footer>
 </div>
 
 {#if showPasswordModal}
-	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-950/60 backdrop-blur-xs">
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/60 backdrop-blur-xs">
 		<div class="paper-card w-full max-w-md p-6" role="dialog" aria-modal="true" aria-labelledby="pwd-modal-title">
 			<div class="flex items-center justify-between mb-4">
 				<h2 id="pwd-modal-title" class="text-base font-extrabold" style="color: var(--ink-primary);">
@@ -195,13 +195,13 @@
 			</div>
 			<form onsubmit={handlePasswordChange} class="space-y-3.5">
 				<div>
-					<label for="cur-pwd" class="block text-xs font-bold uppercase tracking-wider mb-1" style="color: var(--ink-secondary);">
+					<label for="cur-pwd" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
 						Password Saat Ini
 					</label>
 					<input id="cur-pwd" type="password" class="archival-input" bind:value={currentPassword} required />
 				</div>
 				<div>
-					<label for="new-pwd" class="block text-xs font-bold uppercase tracking-wider mb-1" style="color: var(--ink-secondary);">
+					<label for="new-pwd" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
 						Password Baru (min 8 karakter)
 					</label>
 					<input id="new-pwd" type="password" minlength="8" class="archival-input" bind:value={newPassword} required />
@@ -210,7 +210,7 @@
 					<button type="button" onclick={() => (showPasswordModal = false)} class="btn-ghost">
 						Batal
 					</button>
-					<button type="submit" class="btn-amber" disabled={savingPassword}>
+					<button type="submit" class="btn-cobalt" disabled={savingPassword}>
 						{savingPassword ? 'Menyimpan...' : 'Simpan Password'}
 					</button>
 				</div>

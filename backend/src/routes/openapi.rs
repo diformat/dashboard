@@ -126,7 +126,7 @@ pub async fn scalar_docs() -> Html<&'static str> {
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>diformat.id — API Docs</title>
 </head>
-<body style="margin:0;background:#FDFBF7;">
+<body style="margin:0;background:#FAF9F6;">
   <script id="api-reference" data-url="/openapi.json" data-configuration='{"theme":"saturn"}'></script>
   <script src="https://cdn.jsdelivr.net/npm/@scalar/api-reference"></script>
 </body>

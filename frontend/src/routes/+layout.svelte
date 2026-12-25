@@ -36,7 +36,7 @@
 	{@render children()}
 {:else if !auth.initialized || auth.loading}
 	<div class="min-h-screen flex items-center justify-center" style="background-color: var(--bg-canvas); color: var(--ink-muted);">
-		<div class="text-sm font-semibold animate-pulse">Memuat archival workspace...</div>
+		<div class="text-sm font-semibold animate-pulse">Memuat workspace diformat.id...</div>
 	</div>
 {:else if auth.user}
 	<AppShell>

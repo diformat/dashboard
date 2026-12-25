@@ -73,40 +73,35 @@
 			aria-label="Toggle tema"
 		>
 			{#if theme.mode === 'dark'}
-				<Sun class="h-4 w-4 text-amber-400" />
+				<Sun class="h-4 w-4 text-[#93C5FD]" />
 			{:else}
 				<Moon class="h-4 w-4" />
 			{/if}
 		</button>
 	</div>
 
-	<div class="w-full max-w-md">
-		<!-- Archival Folder Tab Header -->
-		<div class="flex items-end px-4">
-			<div
-				class="inline-flex items-center gap-2 rounded-t-xl border border-b-0 px-4 py-2 text-[11px] font-bold uppercase tracking-widest"
-				style="background-color: var(--bg-surface); border-color: var(--border-hairline); color: var(--accent-text);"
-			>
-				<span class="h-2 w-2 rounded-xs bg-amber-500"></span>
-				Archival Access
-			</div>
+	<div class="w-full max-w-md space-y-4">
+		<div class="text-center">
+			<span class="pill-label pill-cobalt">
+				Official Workbench · Admin Access
+			</span>
 		</div>
 
-		<div class="paper-card rounded-tl-none p-7 sm:p-8">
+		<div class="paper-card p-7 sm:p-8">
 			<div class="mb-6">
 				<DiformatLogo variant="full" size="lg" />
-				<h1 class="mt-4 text-xl font-extrabold tracking-tight" style="color: var(--ink-primary);">
-					Carousel & Agent Workbench
+				<h1 class="mt-5 text-[26px] font-extrabold tracking-[-0.03em] leading-tight" style="color: var(--ink-primary);">
+					Masuk ke <span class="stabilo-mark">workspace.</span>
 				</h1>
-				<p class="mt-1 text-sm" style="color: var(--ink-muted);">
-					Masuk sebagai admin untuk mengelola antrean konten Instagram & Bearer API Keys.
+				<p class="mt-2 text-sm leading-relaxed" style="color: var(--ink-muted);">
+					Kelola antrean carousel Instagram, preview sebelum tayang, dan atur Bearer API Keys buat agent lu.
 				</p>
 			</div>
 
 			{#if errorMsg}
 				<div
 					class="mb-4 rounded-xl border px-3.5 py-2.5 text-sm font-medium"
-					style="background-color: var(--danger-soft); color: var(--danger); border-color: color-mix(in srgb, var(--danger) 30%, transparent);"
+					style="background-color: var(--danger-soft); color: var(--danger); border-color: var(--danger-border);"
 				>
 					{errorMsg}
 				</div>
@@ -114,7 +109,7 @@
 
 			<form onsubmit={handleLogin} class="space-y-4">
 				<div>
-					<label for="login-username" class="block text-xs font-bold uppercase tracking-wider mb-1.5" style="color: var(--ink-secondary);">
+					<label for="login-username" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1.5" style="color: var(--ink-secondary);">
 						Username
 					</label>
 					<input
@@ -128,7 +123,7 @@
 				</div>
 
 				<div>
-					<label for="login-password" class="block text-xs font-bold uppercase tracking-wider mb-1.5" style="color: var(--ink-secondary);">
+					<label for="login-password" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1.5" style="color: var(--ink-secondary);">
 						Password
 					</label>
 					<input
@@ -142,7 +137,7 @@
 					/>
 				</div>
 
-				<button type="submit" class="btn-amber w-full py-2.5 text-sm" disabled={submitting}>
+				<button type="submit" class="btn-cobalt w-full py-2.5 text-sm" disabled={submitting}>
 					<Lock class="h-4 w-4" />
 					{submitting ? 'Memverifikasi...' : 'Masuk ke Dashboard'}
 					<ArrowRight class="h-4 w-4" />
@@ -158,10 +153,10 @@
 					style="color: var(--ink-muted);"
 				>
 					<span class="inline-flex items-center gap-2 min-w-0">
-						<span class="h-2 w-2 rounded-full shrink-0 {serverStatus === 'ok' ? 'bg-emerald-500' : serverStatus === 'err' ? 'bg-red-500' : 'bg-amber-400'}"></span>
+						<span class="h-2 w-2 rounded-full shrink-0 {serverStatus === 'ok' ? 'bg-emerald-500' : serverStatus === 'err' ? 'bg-red-500' : 'bg-[#2563EB]'}"></span>
 						<span class="truncate font-mono">{serverUrl}</span>
 						{#if storageMode}
-							<span class="uppercase text-[10px] px-1.5 py-0.5 rounded font-bold" style="background-color: var(--bg-subtle); color: var(--ink-secondary);">
+							<span class="uppercase text-[10px] px-1.5 py-0.5 rounded font-bold tracking-[0.06em]" style="background-color: var(--accent-soft); color: var(--accent-text);">
 								{storageMode}
 							</span>
 						{/if}
@@ -175,7 +170,7 @@
 
 				{#if showServerConfig}
 					<div class="mt-3 space-y-2">
-						<label for="api-url-input" class="block text-[11px] font-bold uppercase tracking-wider" style="color: var(--ink-secondary);">
+						<label for="api-url-input" class="block text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-secondary);">
 							API Server URL
 						</label>
 						<div class="flex gap-2">

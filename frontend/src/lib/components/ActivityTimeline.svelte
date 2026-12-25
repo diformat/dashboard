@@ -84,7 +84,7 @@
 						style="background-color: var(--bg-subtle); color: var(--ink-primary);"
 					>
 						{#if act.actor_type === 'api_key'}
-							<Bot class="h-3 w-3 text-amber-500" />
+							<Bot class="h-3 w-3 text-[#2563EB] dark:text-[#93C5FD]" />
 						{:else}
 							<User class="h-3 w-3 opacity-70" />
 						{/if}
@@ -103,7 +103,7 @@
 						href={act.details.ig_permalink}
 						target="_blank"
 						rel="noopener noreferrer"
-						class="mt-1 inline-block text-xs font-semibold underline decoration-amber-500/60 underline-offset-2"
+						class="mt-1 inline-block text-xs font-semibold underline decoration-[#2563EB]/50 underline-offset-2"
 						style="color: var(--accent-text);"
 					>
 						Buka post di Instagram →

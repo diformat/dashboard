@@ -128,7 +128,7 @@
 </script>
 
 {#if open}
-	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-gray-950/60 backdrop-blur-xs">
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/60 backdrop-blur-xs">
 		<div
 			class="paper-card w-full max-w-2xl max-h-[92vh] overflow-y-auto"
 			role="dialog"
@@ -144,7 +144,7 @@
 						Buat Carousel Baru
 					</h2>
 					<p class="text-xs" style="color: var(--ink-muted);">
-						Upload multi-slide gambar (PNG/JPG/WebP, maks 20 slide) sekaligus metadata Instagram.
+						Upload multi-slide 1080×1350 (PNG/JPG/WebP, maks 20 slide) sekaligus metadata Instagram.
 					</p>
 				</div>
 				<button type="button" onclick={close} class="btn-ghost p-2" aria-label="Tutup modal">
@@ -154,43 +154,43 @@
 
 			<form onsubmit={handleSubmit} class="p-6 space-y-4">
 				{#if errorMsg}
-					<div class="rounded-xl px-3.5 py-2.5 text-sm font-medium border" style="background-color: var(--danger-soft); color: var(--danger); border-color: color-mix(in srgb, var(--danger) 30%, transparent);">
+					<div class="rounded-xl px-3.5 py-2.5 text-sm font-medium border" style="background-color: var(--danger-soft); color: var(--danger); border-color: var(--danger-border);">
 						{errorMsg}
 					</div>
 				{/if}
 
 				<div>
-					<label for="new-title" class="block text-xs font-bold uppercase tracking-wider mb-1.5" style="color: var(--ink-secondary);">
+					<label for="new-title" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1.5" style="color: var(--ink-secondary);">
 						Judul *
 					</label>
-					<input id="new-title" type="text" class="archival-input" placeholder="Mis. 5 Kesalahan Format Skripsi yang Sering Terjadi" bind:value={title} required />
+					<input id="new-title" type="text" class="archival-input" placeholder="Mis. 5 Kesalahan Format Laporan PKL yang Bikin Dicoret" bind:value={title} required />
 				</div>
 
 				<div>
-					<label for="new-caption" class="block text-xs font-bold uppercase tracking-wider mb-1.5" style="color: var(--ink-secondary);">
+					<label for="new-caption" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1.5" style="color: var(--ink-secondary);">
 						Caption Instagram
 					</label>
-					<textarea id="new-caption" rows="4" class="archival-input" placeholder="Tulis caption yang rapi untuk diformat.id..." bind:value={caption}></textarea>
+					<textarea id="new-caption" rows="4" class="archival-input" placeholder="Tulis caption santai & suportif untuk diformat.id..." bind:value={caption}></textarea>
 				</div>
 
 				<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
 					<div>
-						<label for="new-hashtags" class="block text-xs font-bold uppercase tracking-wider mb-1.5" style="color: var(--ink-secondary);">
+						<label for="new-hashtags" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1.5" style="color: var(--ink-secondary);">
 							Hashtags
 						</label>
-						<input id="new-hashtags" type="text" class="archival-input" placeholder="#skripsi #diformat #mahasiswa" bind:value={hashtagsText} />
+						<input id="new-hashtags" type="text" class="archival-input" placeholder="#laporanpkl #diformat #mahasiswa" bind:value={hashtagsText} />
 					</div>
 					<div>
-						<label for="new-category" class="block text-xs font-bold uppercase tracking-wider mb-1.5" style="color: var(--ink-secondary);">
+						<label for="new-category" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1.5" style="color: var(--ink-secondary);">
 							Kategori
 						</label>
-						<input id="new-category" type="text" class="archival-input" placeholder="edukasi / tips / promo" bind:value={category} />
+						<input id="new-category" type="text" class="archival-input" placeholder="tips pkl / before-after / lpj" bind:value={category} />
 					</div>
 				</div>
 
 				<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
 					<div>
-						<label for="new-ratio" class="block text-xs font-bold uppercase tracking-wider mb-1.5" style="color: var(--ink-secondary);">
+						<label for="new-ratio" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1.5" style="color: var(--ink-secondary);">
 							Aspect Ratio
 						</label>
 						<select id="new-ratio" class="archival-input" bind:value={aspectRatio}>
@@ -199,7 +199,7 @@
 						</select>
 					</div>
 					<div>
-						<label for="new-status" class="block text-xs font-bold uppercase tracking-wider mb-1.5" style="color: var(--ink-secondary);">
+						<label for="new-status" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1.5" style="color: var(--ink-secondary);">
 							Status Awal
 						</label>
 						<select id="new-status" class="archival-input" bind:value={status}>
@@ -209,7 +209,7 @@
 						</select>
 					</div>
 					<div>
-						<label for="new-schedule" class="block text-xs font-bold uppercase tracking-wider mb-1.5" style="color: var(--ink-secondary);">
+						<label for="new-schedule" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1.5" style="color: var(--ink-secondary);">
 							Jadwal Posting
 						</label>
 						<input id="new-schedule" type="datetime-local" class="archival-input" bind:value={scheduledLocal} />
@@ -218,26 +218,26 @@
 
 				<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
 					<div>
-						<label for="new-tags" class="block text-xs font-bold uppercase tracking-wider mb-1.5" style="color: var(--ink-secondary);">
+						<label for="new-tags" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1.5" style="color: var(--ink-secondary);">
 							Tags (pisahkan koma)
 						</label>
-						<input id="new-tags" type="text" class="archival-input" placeholder="word, layout, tutorial" bind:value={tagsText} />
+						<input id="new-tags" type="text" class="archival-input" placeholder="margin, romawi, daftar-isi" bind:value={tagsText} />
 					</div>
 					<div>
-						<label for="new-external-id" class="block text-xs font-bold uppercase tracking-wider mb-1.5" style="color: var(--ink-secondary);">
+						<label for="new-external-id" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1.5" style="color: var(--ink-secondary);">
 							External ID (opsional)
 						</label>
-						<input id="new-external-id" type="text" class="archival-input font-mono text-xs" placeholder="agent-run-2026-12-24-01" bind:value={externalId} />
+						<input id="new-external-id" type="text" class="archival-input font-mono text-xs" placeholder="agent-run-2026-12-25-01" bind:value={externalId} />
 					</div>
 				</div>
 
 				<!-- Slide Upload Dropzone -->
 				<div>
-					<span class="block text-xs font-bold uppercase tracking-wider mb-1.5" style="color: var(--ink-secondary);">
+					<span class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1.5" style="color: var(--ink-secondary);">
 						File Slide ({selectedFiles.length}/20)
 					</span>
 					<label
-						class="flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-6 cursor-pointer transition-colors {dragging ? 'border-amber-500 bg-amber-500/10' : ''}"
+						class="flex flex-col items-center justify-center gap-2 rounded-xl border-2 border-dashed px-4 py-6 cursor-pointer transition-colors {dragging ? 'border-[#2563EB] bg-[#EFF6FF] dark:bg-blue-500/10' : ''}"
 						style={dragging ? '' : 'border-color: var(--border-strong); background-color: var(--bg-elevated);'}
 						ondragover={(e) => { e.preventDefault(); dragging = true; }}
 						ondragleave={() => (dragging = false)}
@@ -250,7 +250,7 @@
 							class="sr-only"
 							onchange={(e) => { addFiles((e.currentTarget as HTMLInputElement).files); (e.currentTarget as HTMLInputElement).value = ''; }}
 						/>
-						<ImagePlus class="h-6 w-6 text-amber-500" />
+						<ImagePlus class="h-6 w-6 text-[#2563EB] dark:text-[#93C5FD]" />
 						<p class="text-sm font-semibold" style="color: var(--ink-primary);">
 							Klik atau tarik gambar slide ke sini
 						</p>
@@ -292,7 +292,7 @@
 				</div>
 
 				<div>
-					<label for="new-notes" class="block text-xs font-bold uppercase tracking-wider mb-1.5" style="color: var(--ink-secondary);">
+					<label for="new-notes" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1.5" style="color: var(--ink-secondary);">
 						Catatan Internal
 					</label>
 					<textarea id="new-notes" rows="2" class="archival-input" placeholder="Brief singkat atau catatan revisi..." bind:value={notes}></textarea>
@@ -302,7 +302,7 @@
 					<button type="button" onclick={close} class="btn-ghost" disabled={submitting}>
 						Batal
 					</button>
-					<button type="submit" class="btn-amber" disabled={submitting}>
+					<button type="submit" class="btn-cobalt" disabled={submitting}>
 						<Upload class="h-4 w-4" />
 						{submitting ? 'Mengunggah...' : 'Simpan Carousel'}
 					</button>

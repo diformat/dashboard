@@ -5,10 +5,22 @@ import type {
 	CarouselDetail,
 	CarouselListResponse,
 	CreateApiKeyResponse,
+	CreateResearchIdeaPayload,
 	LoginResponse,
 	MeResponse,
+	OrderDetail,
+	OrderListResponse,
+	OrderStatsResponse,
+	PermissionListResponse,
+	PermissionRequest,
+	PublicOrderCreateResponse,
+	PublicOrderStatusResponse,
+	ResearchIdea,
+	ResearchListResponse,
 	StatsResponse,
-	UpdateCarouselPayload
+	UpdateCarouselPayload,
+	UpdateOrderPayload,
+	UpdateResearchIdeaPayload
 } from './types.ts';
 
 const API_BASE_OVERRIDE_KEY = 'diformat_api_base_url';
@@ -231,5 +243,170 @@ export const api = {
 	revokeApiKey: (id: string) =>
 		request<void>(`/api/v1/api-keys/${id}`, {
 			method: 'DELETE'
+		}),
+
+	// ---------- Public Client Intake ----------
+	publicCreateOrder: (formData: FormData) =>
+		request<PublicOrderCreateResponse>(
+			'/api/v1/public/orders',
+			{
+				method: 'POST',
+				body: formData
+			},
+			false
+		),
+
+	publicOrderStatus: (orderCode: string) =>
+		request<PublicOrderStatusResponse>(
+			`/api/v1/public/orders/${encodeURIComponent(orderCode.trim())}`,
+			{},
+			false
+		),
+
+	// ---------- Orders & Document Production ----------
+	ordersStats: () => request<OrderStatsResponse>('/api/v1/orders/stats'),
+
+	listOrders: (
+		params: {
+			status?: string;
+			report_type?: string;
+			q?: string;
+			sort?: string;
+			limit?: number;
+			offset?: number;
+		} = {}
+	) => {
+		const sp = new URLSearchParams();
+		if (params.status) sp.set('status', params.status);
+		if (params.report_type) sp.set('report_type', params.report_type);
+		if (params.q) sp.set('q', params.q);
+		if (params.sort) sp.set('sort', params.sort);
+		if (params.limit) sp.set('limit', String(params.limit));
+		if (params.offset) sp.set('offset', String(params.offset));
+		const qs = sp.toString();
+		return request<OrderListResponse>(`/api/v1/orders${qs ? `?${qs}` : ''}`);
+	},
+
+	createOrder: (formData: FormData) =>
+		request<OrderDetail>('/api/v1/orders', {
+			method: 'POST',
+			body: formData
+		}),
+
+	getOrder: (id: string) => request<OrderDetail>(`/api/v1/orders/${id}`),
+
+	updateOrder: (id: string, payload: UpdateOrderPayload) =>
+		request<OrderDetail>(`/api/v1/orders/${id}`, {
+			method: 'PATCH',
+			body: JSON.stringify(payload)
+		}),
+
+	deleteOrder: (id: string) =>
+		request<void>(`/api/v1/orders/${id}`, {
+			method: 'DELETE'
+		}),
+
+	addOrderFiles: (id: string, formData: FormData) =>
+		request<OrderDetail>(`/api/v1/orders/${id}/files`, {
+			method: 'POST',
+			body: formData
+		}),
+
+	runOrderExtractQuote: (id: string) =>
+		request<OrderDetail>(`/api/v1/orders/${id}/agents/extract-quote`, {
+			method: 'POST'
+		}),
+
+	runOrderGenerateOutline: (id: string) =>
+		request<OrderDetail>(`/api/v1/orders/${id}/agents/generate-outline`, {
+			method: 'POST'
+		}),
+
+	runOrderBuildDocx: (id: string) =>
+		request<OrderDetail>(`/api/v1/orders/${id}/agents/build-docx`, {
+			method: 'POST'
+		}),
+
+	downloadOrderDocxBlob: async (id: string): Promise<{ blob: Blob; filename: string }> => {
+		const base = getApiBaseUrl();
+		const token = getStoredToken();
+		const headers = new Headers();
+		if (token) {
+			headers.set('Authorization', `Bearer ${token}`);
+		}
+		const response = await fetch(`${base}/api/v1/orders/${id}/docx`, { headers });
+		if (!response.ok) {
+			const text = await response.text();
+			let msg = `Download gagal (${response.status})`;
+			try {
+				const parsed = JSON.parse(text) as { error?: { message?: string } };
+				if (parsed?.error?.message) msg = parsed.error.message;
+			} catch {
+				// fallback message
+			}
+			throw new ApiError(response.status, 'download_failed', msg);
+		}
+		const disp = response.headers.get('content-disposition') ?? '';
+		const match = disp.match(/filename="?([^";]+)"?/i);
+		const filename = match?.[1] ?? 'laporan-diformat.docx';
+		const blob = await response.blob();
+		return { blob, filename };
+	},
+
+	runOrderQa: (id: string) =>
+		request<OrderDetail>(`/api/v1/orders/${id}/agents/run-qa`, {
+			method: 'POST'
+		}),
+
+	triggerOrderFlywheel: (id: string) =>
+		request<ResearchIdea>(`/api/v1/orders/${id}/flywheel`, {
+			method: 'POST'
+		}),
+
+	// ---------- Unified Inbox Permission ----------
+	listPermissions: (params: { status?: string; gate_type?: string } = {}) => {
+		const sp = new URLSearchParams();
+		if (params.status) sp.set('status', params.status);
+		if (params.gate_type) sp.set('gate_type', params.gate_type);
+		const qs = sp.toString();
+		return request<PermissionListResponse>(`/api/v1/permissions${qs ? `?${qs}` : ''}`);
+	},
+
+	decidePermission: (id: string, decision: 'approve' | 'reject', note?: string) =>
+		request<PermissionRequest>(`/api/v1/permissions/${id}/decide`, {
+			method: 'POST',
+			body: JSON.stringify({ decision, note: note?.trim() || undefined })
+		}),
+
+	// ---------- Research & Ide ----------
+	listResearchIdeas: (params: { status?: string; idea_type?: string; q?: string } = {}) => {
+		const sp = new URLSearchParams();
+		if (params.status) sp.set('status', params.status);
+		if (params.idea_type) sp.set('idea_type', params.idea_type);
+		if (params.q) sp.set('q', params.q);
+		const qs = sp.toString();
+		return request<ResearchListResponse>(`/api/v1/research${qs ? `?${qs}` : ''}`);
+	},
+
+	createResearchIdea: (payload: CreateResearchIdeaPayload) =>
+		request<ResearchIdea>('/api/v1/research', {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		}),
+
+	updateResearchIdea: (id: string, payload: UpdateResearchIdeaPayload) =>
+		request<ResearchIdea>(`/api/v1/research/${id}`, {
+			method: 'PATCH',
+			body: JSON.stringify(payload)
+		}),
+
+	deleteResearchIdea: (id: string) =>
+		request<void>(`/api/v1/research/${id}`, {
+			method: 'DELETE'
+		}),
+
+	promoteResearchIdea: (id: string) =>
+		request<CarouselDetail>(`/api/v1/research/${id}/promote`, {
+			method: 'POST'
 		})
 };

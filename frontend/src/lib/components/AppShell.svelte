@@ -1,13 +1,18 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { api, getApiBaseUrl } from '#lib/api.ts';
 	import { auth } from '#lib/stores/auth.svelte.ts';
+	import { inbox } from '#lib/stores/inbox.svelte.ts';
 	import { theme } from '#lib/stores/theme.svelte.ts';
 	import { toast } from '#lib/stores/toast.svelte.ts';
 	import DiformatLogo from './DiformatLogo.svelte';
 	import {
 		Layers,
+		Inbox,
+		FileText,
+		Lightbulb,
 		KeyRound,
 		BookOpen,
 		Sun,
@@ -31,6 +36,12 @@
 
 	const apiDocsUrl = $derived(`${getApiBaseUrl()}/docs`);
 	const pathname = $derived(page.url.pathname);
+
+	onMount(() => {
+		if (auth.user) {
+			inbox.refresh();
+		}
+	});
 
 	function handleLogout() {
 		auth.logout();
@@ -60,15 +71,15 @@
 		style="background-color: color-mix(in srgb, var(--bg-canvas) 90%, transparent); border-color: var(--border-hairline);"
 	>
 		<div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
-			<div class="flex items-center gap-6 min-w-0">
+			<div class="flex items-center gap-5 min-w-0">
 				<a href="/" class="shrink-0 focus:outline-none">
 					<DiformatLogo variant="full" size="md" />
 				</a>
 
-				<nav class="hidden md:flex items-center gap-1" aria-label="Navigasi utama">
+				<nav class="hidden lg:flex items-center gap-1" aria-label="Navigasi utama">
 					<a
 						href="/"
-						class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors"
+						class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold transition-colors whitespace-nowrap"
 						style={pathname === '/' || pathname.startsWith('/carousels')
 							? 'background-color: var(--accent-soft); color: var(--accent-text);'
 							: 'color: var(--ink-secondary);'}
@@ -77,8 +88,43 @@
 						Queue
 					</a>
 					<a
+						href="/orders"
+						class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold transition-colors whitespace-nowrap"
+						style={pathname.startsWith('/orders')
+							? 'background-color: var(--accent-soft); color: var(--accent-text);'
+							: 'color: var(--ink-secondary);'}
+					>
+						<FileText class="h-4 w-4" />
+						Orders &amp; Docs
+					</a>
+					<a
+						href="/inbox"
+						class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold transition-colors whitespace-nowrap"
+						style={pathname.startsWith('/inbox')
+							? 'background-color: var(--accent-soft); color: var(--accent-text);'
+							: 'color: var(--ink-secondary);'}
+					>
+						<Inbox class="h-4 w-4" />
+						Inbox
+						{#if inbox.pendingCount > 0}
+							<span class="rounded-full bg-[#FEF08A] text-[#0F172A] px-1.5 py-0.5 text-[10px] font-extrabold leading-none tabular-nums">
+								{inbox.pendingCount}
+							</span>
+						{/if}
+					</a>
+					<a
+						href="/research"
+						class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold transition-colors whitespace-nowrap"
+						style={pathname.startsWith('/research')
+							? 'background-color: var(--accent-soft); color: var(--accent-text);'
+							: 'color: var(--ink-secondary);'}
+					>
+						<Lightbulb class="h-4 w-4" />
+						Research &amp; Ide
+					</a>
+					<a
 						href="/keys"
-						class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors"
+						class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold transition-colors whitespace-nowrap"
 						style={pathname.startsWith('/keys')
 							? 'background-color: var(--accent-soft); color: var(--accent-text);'
 							: 'color: var(--ink-secondary);'}
@@ -90,11 +136,11 @@
 						href={apiDocsUrl}
 						target="_blank"
 						rel="noopener noreferrer"
-						class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm font-semibold transition-colors hover:opacity-80"
+						class="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-sm font-semibold transition-colors hover:opacity-80 whitespace-nowrap"
 						style="color: var(--ink-secondary);"
 					>
 						<BookOpen class="h-4 w-4" />
-						API Docs
+						Docs
 					</a>
 				</nav>
 			</div>
@@ -138,8 +184,8 @@
 			</div>
 		</div>
 
-		<!-- Mobile Navigation Strip -->
-		<div class="md:hidden flex items-center gap-1 px-4 pb-2 overflow-x-auto no-scrollbar">
+		<!-- Tablet / Mobile Navigation Strip -->
+		<div class="lg:hidden flex items-center gap-1 px-4 pb-2.5 overflow-x-auto no-scrollbar">
 			<a
 				href="/"
 				class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold shrink-0"
@@ -149,6 +195,41 @@
 			>
 				<Layers class="h-3.5 w-3.5" />
 				Queue
+			</a>
+			<a
+				href="/orders"
+				class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold shrink-0"
+				style={pathname.startsWith('/orders')
+					? 'background-color: var(--accent-soft); color: var(--accent-text);'
+					: 'color: var(--ink-secondary);'}
+			>
+				<FileText class="h-3.5 w-3.5" />
+				Orders &amp; Docs
+			</a>
+			<a
+				href="/inbox"
+				class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold shrink-0"
+				style={pathname.startsWith('/inbox')
+					? 'background-color: var(--accent-soft); color: var(--accent-text);'
+					: 'color: var(--ink-secondary);'}
+			>
+				<Inbox class="h-3.5 w-3.5" />
+				Inbox
+				{#if inbox.pendingCount > 0}
+					<span class="rounded-full bg-[#FEF08A] text-[#0F172A] px-1.5 py-0.5 text-[10px] font-extrabold leading-none tabular-nums">
+						{inbox.pendingCount}
+					</span>
+				{/if}
+			</a>
+			<a
+				href="/research"
+				class="inline-flex items-center gap-1.5 rounded-lg px-3 py-1 text-xs font-semibold shrink-0"
+				style={pathname.startsWith('/research')
+					? 'background-color: var(--accent-soft); color: var(--accent-text);'
+					: 'color: var(--ink-secondary);'}
+			>
+				<Lightbulb class="h-3.5 w-3.5" />
+				Research &amp; Ide
 			</a>
 			<a
 				href="/keys"
@@ -168,7 +249,7 @@
 				style="color: var(--ink-secondary);"
 			>
 				<BookOpen class="h-3.5 w-3.5" />
-				API Docs
+				Docs
 			</a>
 		</div>
 	</header>

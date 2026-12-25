@@ -109,6 +109,10 @@ async fn setup_test_app() -> (Router, AppState, tempfile::TempDir) {
         max_slides_per_carousel: 5,
         max_body_bytes: 10 * 1024 * 1024,
         claim_lease_seconds: 900,
+        llm_base_url: None,
+        llm_api_key: None,
+        llm_model: "gpt-4o-mini".to_string(),
+        public_intake_rate_limit_per_hour: 20,
     });
 
     let pool = init_db(&config).await.unwrap();
@@ -121,6 +125,7 @@ async fn setup_test_app() -> (Router, AppState, tempfile::TempDir) {
         pool,
         storage,
         config,
+        intake_rate_limiter: Default::default(),
     };
     let app = build_app(state.clone());
     (app, state, tmp)

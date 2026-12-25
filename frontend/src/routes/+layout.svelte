@@ -11,28 +11,36 @@
 
 	let { children }: LayoutProps = $props();
 
-	const isLoginRoute = $derived(page.url.pathname.startsWith('/login'));
+	const isPublicRoute = $derived(
+		page.url.pathname.startsWith('/login') ||
+			page.url.pathname === '/order' ||
+			page.url.pathname.startsWith('/order/')
+	);
 
 	onMount(async () => {
 		theme.init();
+		if (isPublicRoute) {
+			await auth.init();
+			return;
+		}
 		await auth.init();
-		if (!auth.user && !page.url.pathname.startsWith('/login')) {
+		if (!auth.user) {
 			goto('/login', { replaceState: true });
 		}
 	});
 
 	$effect(() => {
-		if (auth.initialized && !auth.user && !isLoginRoute) {
+		if (auth.initialized && !auth.user && !isPublicRoute) {
 			goto('/login', { replaceState: true });
 		}
 	});
 </script>
 
 <svelte:head>
-	<title>diformat.id — Carousel Dashboard</title>
+	<title>diformat.id — Operations &amp; Content Dashboard</title>
 </svelte:head>
 
-{#if isLoginRoute}
+{#if isPublicRoute}
 	{@render children()}
 {:else if !auth.initialized || auth.loading}
 	<div class="min-h-screen flex items-center justify-center" style="background-color: var(--bg-canvas); color: var(--ink-muted);">

@@ -1,40 +1,48 @@
-# diformat.id — Carousel Dashboard & Agent API
+# diformat.id — Operations & Carousel Dashboard
 
-Dashboard dan API backend untuk mengelola konten **carousel Instagram `diformat.id`** bersama workflow automasi agent. Dibangun ringan agar nyaman berjalan di server gratis **Hack Club Nest** (2 GB RAM) dengan frontend statis di **Cloudflare Pages / Workers**, database **SQLite (WAL mode)**, dan penyimpanan gambar slide di **Cloudflare R2**.
+Dashboard dan API backend terpadu untuk **operasional jasa penyusunan & formatting laporan (`Orders & Docs`: PKL, KKN, LPJ)**, persetujuan **Human-in-the-Loop (`Inbox Permission`)**, **Content Flywheel (`Research & Ide`)**, serta **Carousel Instagram Queue** `diformat.id`. Dibangun ringan agar nyaman berjalan di server gratis **Hack Club Nest** (2 GB RAM) dengan frontend statis di **Cloudflare Pages / Workers**, database **SQLite (WAL mode)**, dan penyimpanan objek di **Cloudflare R2**.
 
 ---
 
 ## Gambaran Arsitektur & Alur Kerja
 
 ```text
-  Agent Generator (n8n / script / AI)
-        │  POST /api/v1/carousels (multipart + Bearer dfmt_live_...)
-        ▼
-┌────────────────────────────────────────────────┐
-│   Backend API — Rust + Axum (Hack Club Nest)   │
-│   • Validasi magic bytes PNG/JPG/WebP          │
-│   • Metadata, jadwal, status & activity log ───┼──► SQLite (dashboard.db)
-│   • Upload & hapus file slide ─────────────────┼──► Cloudflare R2 (Public CDN URL)
-│   • OpenAPI 3.1 (/openapi.json) & Scalar /docs │
-└───────▲──────────────────────────────▲─────────┘
-        │                              │
-        │ JWT Bearer                   │ GET ?status=ready&due_before=now
-        │ (Admin Login)                │ POST /claim-next, /published, /failed
+  Klien Publik (/order)          Agent Generator / Publisher
+        │ multipart intake             │ Bearer dfmt_live_...
         ▼                              ▼
-  Dashboard Web                 Agent Publisher
-  (SvelteKit 5 Static SPA       (auto-post ke Instagram
-   di Cloudflare Pages/Workers)  Graph API pakai URL R2)
+┌────────────────────────────────────────────────────────────────┐
+│   Backend API — Rust + Axum (Hack Club Nest)                   │
+│   • Orders & Docs: Agent 1 (Guideline/Quote), Agent 2          │
+│     (Outline + pure-Rust OOXML .docx), Agent 3 (QA Reviewer)   │
+│   • Content Flywheel: PII Scrubber (100% Anonim) → Research    │
+│   • Unified Inbox Permission (5 approval gates)                │
+│   • Carousel Queue + Magic bytes PNG/JPG/WebP                  │
+│   • SQLite (WAL) + Pluggable Local / Cloudflare R2 (SigV4)     │
+│   • OpenAPI 3.1 (/openapi.json) & Scalar /docs                 │
+└───────────▲────────────────────────────────▲───────────────────┘
+            │ JWT Bearer (Admin)             │ Bearer API Key
+            ▼                                ▼
+  Dashboard Web (SvelteKit 5 SPA)     External AI Agents / Scheduler
+  /orders · /inbox · /research · /    (optional LLM_BASE_URL built-in)
 ```
 
 ### Status Pipeline Carousel
-Setiap carousel bergerak melalui alur berikut:
-
 `draft` → `in_review` → `ready` → `publishing` → `published`
 
 Status tambahan:
 - **`failed`** — jika agent gagal memposting (pesan error tampil di dashboard dan bisa di-*Unlock / Retry*).
 - **`archived`** — arsip konten tanpa menghapus file gambar dari Cloudflare R2.
 - **Hard `DELETE`** — menghapus carousel dari SQLite sekaligus menghapus seluruh file slide-nya dari R2.
+
+### Status Pipeline Orders & Document Production
+`intake_pending` → `quoted` → `outline_approval` → `drafting` → `qa_review` → `ready_to_send` → `completed_acc`
+
+> **Human-in-the-Loop (Inbox Permission):** Semua gerbang keputusan masuk ke **`Inbox Permission`** (`/inbox`) dalam satu antrean:
+> 1. `order_quote` — hasil ekstraksi panduan & estimasi harga Agent 1.
+> 2. `order_outline` — struktur BAB Agent 2 Tahap 1 (*endpoint `build-docx` ditolak `409 Conflict` sebelum di-Approve*).
+> 3. `order_qa` — skor, checklist, typo, dan daftar `[PERLU KONFIRMASI KLIEN]` dari Agent 3.
+> 4. `research_idea` — kartu ide manual maupun studi kasus anonim dari tombol Content Flywheel.
+> 5. `carousel_publish` — carousel Instagram berstatus `in_review` sebelum masuk `ready`.
 
 > **Tips keamanan lock:** Ketika agent memanggil `claim-next` atau `claim`, carousel dikunci selama **15 menit** (`CLAIM_LEASE_SECONDS=900`). Kalau agent crash di tengah jalan, lock akan otomatis *expired* sehingga bisa diambil ulang oleh agent berikutnya, atau bisa di-*Force Unlock* langsung oleh Admin dari dashboard.
 
@@ -46,9 +54,19 @@ Status tambahan:
 - **Dual Bearer Authentication**:
   - **Admin Login (`POST /api/v1/auth/login`)**: password di-hash dengan **Argon2id**, menghasilkan JWT Bearer.
   - **Multi API Key untuk Agent**: format `dfmt_live_...`, disimpan sebagai hash **SHA-256** (nilai penuh hanya ditampilkan sekali saat dibuat), mendukung `last_used_at`, optional expiry, revoke, dan scope granular:
-    - `carousels:read` — melihat daftar, filter, detail, dan statistik.
+    - `carousels:read` — melihat daftar, filter, detail, dan statistik carousel.
     - `carousels:write` — membuat carousel, upload/reorder/hapus slide, edit metadata, dan delete.
     - `carousels:publish` — `claim-next`, `claim`, `release`, lapor `published` dan `failed`.
+    - `orders:read` — melihat daftar order, detail, statistik, dan unduh file `.docx`.
+    - `orders:write` — membuat/edit order, jalankan Agent 1–3, dan picu Content Flywheel.
+    - `research:read` — membaca kartu ide `Research & Ide` serta daftar `Inbox Permission`.
+    - `research:write` — membuat/edit/hapus kartu ide dan promote ke Draft Carousel.
+- **Public Intake Terproteksi (`/api/v1/public/orders`)**: form klien tanpa login dengan *rate limiting* per IP (`PUBLIC_INTAKE_RATE_LIMIT_PER_HOUR`) serta pelacakan status non-PII lewat `order_code` (`GET /api/v1/public/orders/{order_code}`).
+- **Agent 1–3 + Pure-Rust OOXML `.docx` Builder** *(bekerja baik dengan OpenAI-compatible LLM via `LLM_*` maupun fallback deterministik saat API key kosong)*:
+  - **Agent 1**: mengekstrak `margin_cm`, `paper_size`, `font_family`, `font_size`, `line_spacing`, `roman_sections[]`, `arabic_start_chapter`, `required_chapters[]`, `missing_materials[]`, estimasi harga IDR, dan draft balasan WA ramah siap salin.
+  - **Agent 2**: Tahap 1 menyusun outline (tertahan di `outline_approval`); Tahap 2 menyusun teks berbasis data asli klien (tidak mengarang fakta, menandai `[PERLU KONFIRMASI KLIEN: ...]`) dan merakit file **`.docx` asli** dengan margin presisi `cm → twips`, native `Heading 1`/`Heading 2`, field **Daftar Isi otomatis Word**, serta **Section Break** pemisah halaman Romawi (`i, ii, iii`) dan Arab (`1, 2, 3`).
+  - **Agent 3**: audit otomatis typo (termasuk kata terlarang), konsistensi istilah, kelengkapan bab vs panduan, dan sisa `[PERLU KONFIRMASI KLIEN]` → skor `0–100` + checklist Eksekutif.
+- **Content Flywheel Bridge (`POST /api/v1/orders/{id}/flywheel`)**: khusus order `completed_acc`, melakukan *double-pass PII scrubbing* (menghapus nama, WA, email, NIM/NIS, sekolah/kampus, dan instansi) lalu mengirim 1 kartu ide `before_after` / `tutorial` berstatus `pending` ke **`Research & Ide`**.
 - **Upload Multipart Satu Langkah**: `POST /api/v1/carousels` menerima metadata + banyak slide gambar (`PNG`/`JPG`/`WebP`) sekaligus, plus dukungan `external_id` agar *retry* dari agent bersifat **idempotent** (tidak bikin duplikat).
 - **Hemat RAM (Tanpa Re-encode)**: backend memeriksa *magic bytes* dan membaca resolusi (`width`×`height`) langsung dari header file agar RAM container Hack Club Nest tetap irit.
 - **Storage Pluggable**: `STORAGE_BACKEND=local` untuk development tanpa kredensial cloud, dan `STORAGE_BACKEND=r2` (pure-Rust AWS SigV4) untuk production **Cloudflare R2**.
@@ -56,13 +74,17 @@ Status tambahan:
 
 ### Frontend (`frontend/` — SvelteKit 5 + Tailwind CSS v4)
 - **Desain Cobalt Fold (`diformat.id` V1.0)**: mengikuti brand kit resmi Figma — **Paper `#FAF9F6`**, **Ink `#0F172A`**, **Cobalt `#2563EB`**, **Fold Tint `#93C5FD`**, dan **Stabilo `#FEF08A`**, dengan dukungan Light & Dark Mode.
+- **Form Intake Publik (`/order`)**: formulir kirim order untuk klien (jenis PKL/KKN/LPJ, Paket Rapi/Lengkap, upload `.docx` mentah, buku panduan, foto kegiatan) + tab **Cek Status Order** non-PII.
+- **Orders & Docs (`/orders`, `/orders/[id]`)**: strip pipeline 7 tahap, modal input order cepat admin, tombol *Copy Link `/order`*, workbench dengan Panel Agent 1–3, preview teks dengan Stabilo pada `[PERLU KONFIRMASI KLIEN]`, tombol download `.docx`, serta tombol **Kirim ke Tim Riset (Anonymized Case Study)**.
+- **Inbox Permission (`/inbox`)**: satu halaman approval terpadu dengan badge live `#FEF08A` di navbar untuk semua 5 gerbang persetujuan.
+- **Research & Ide (`/research`)**: kartu ide konten (`BEFORE–AFTER` / `TUTORIAL`), badge **Anonymized Case Study** dengan laporan PII scrubbing, filter status, dan tombol **Jadikan Draft Carousel →**.
 - **Queue & Overview (`/`)**: **AI Agent Pipeline Strip** 5 tahap (*Human-in-the-Loop*), filter pills per status, pencarian, filter kategori, sort jadwal, serta indikator `Due Now` untuk konten yang sudah waktunya tayang.
 - **Carousel Workbench (`/carousels/[id]`)**:
   - Editor metadata lengkap (caption dengan counter `2200` karakter, hashtags, kategori, tags, jadwal posting, catatan internal).
   - Upload tambahan slide, ubah `alt_text`, atur urutan naik/turun, dan hapus slide satuan.
   - **Instagram Carousel Live Preview** (toggle rasio `4:5` & `1:1`, swipe antar slide, preview caption + hashtags, 1-klik copy caption & URL slide).
   - Tombol *Approve → Ready*, *Unlock / Retry*, *Archive*, *Hard Delete*, serta **Timeline Activity Log**.
-- **API Keys Manager (`/keys`)**: buat/cabut Bearer key per agent + **generator snippet `curl`** siap salin.
+- **API Keys Manager (`/keys`)**: buat/cabut Bearer key per agent (termasuk scope `orders:*` dan `research:*`) + **generator snippet `curl`** siap salin.
 
 ---
 
@@ -71,18 +93,22 @@ Status tambahan:
 ```text
 dashboard/
 ├── backend/                  # Server Rust Axum + SQLite + Cloudflare R2
-│   ├── migrations/           # SQLite embedded migrations (0001_init.sql)
+│   ├── migrations/           # 0001_init.sql & 0002_orders_inbox_research.sql
 │   ├── src/
-│   │   ├── routes/           # auth, api_keys, carousels, openapi
+│   │   ├── routes/           # auth, api_keys, carousels, orders, research, permissions, openapi
+│   │   ├── agents.rs         # Agent 1–3 & Content Flywheel PII scrubber
+│   │   ├── docx_engine.rs    # Pure-Rust OOXML .docx builder & text extractor
+│   │   ├── llm.rs            # OpenAI-compatible client (opsional, auto-fallback)
 │   │   ├── auth.rs           # Argon2id, JWT, SHA-256 API keys & extractor
 │   │   ├── config.rs         # Parsing environment variables
 │   │   ├── db.rs             # SQLite WAL pool & bootstrap admin
 │   │   ├── media.rs          # Validasi magic bytes & dimensi gambar
 │   │   └── storage.rs        # Pluggable Local & Cloudflare R2 (SigV4)
-│   └── tests/                # Integration tests lengkap
+│   └── tests/                # api_integration.rs & orders_workflow.rs
 ├── frontend/                 # SvelteKit 5 Static SPA (Cloudflare Pages/Workers)
-│   ├── src/lib/components/   # Logo, InstagramPreview, Modal, Timeline, dll.
-│   ├── src/routes/           # /login, /, /carousels/[id], /keys
+│   ├── src/lib/components/   # Logo, AppShell, InstagramPreview, Modal, Timeline, dll.
+│   ├── src/lib/stores/       # auth, theme, toast, inbox (live pending badge)
+│   ├── src/routes/           # /login, /order, /, /orders, /orders/[id], /inbox, /research, /carousels/[id], /keys
 │   ├── static/_redirects     # SPA fallback untuk Cloudflare Pages
 │   └── wrangler.jsonc        # Konfigurasi Cloudflare Workers Static Assets
 ├── deploy/nest/              # Unit systemd, Caddyfile.example, dan deploy.sh
@@ -153,6 +179,10 @@ Buka `http://localhost:5173`, lalu login memakai `ADMIN_USERNAME` (default `admi
 | `MAX_SLIDES_PER_CAROUSEL` | `20` | Batas jumlah slide per carousel (sesuai limit IG). |
 | `MAX_BODY_BYTES` | `104857600` | Batas ukuran total 1 request multipart (default 100 MB). |
 | `CLAIM_LEASE_SECONDS` | `900` | Durasi lock publishing agent dalam detik (default 15 menit). |
+| `LLM_BASE_URL` | *(opsional)* | Base URL API OpenAI-compatible (mis. `https://api.openai.com/v1` atau endpoint Groq/OpenRouter). |
+| `LLM_API_KEY` | *(opsional)* | API key LLM. Jika kosong, Agent 1–3 & Flywheel otomatis memakai fallback deterministik. |
+| `LLM_MODEL` | `gpt-4o-mini` | Nama model LLM yang digunakan Agent 1–3 & PII scrubber. |
+| `PUBLIC_INTAKE_RATE_LIMIT_PER_HOUR` | `20` | Batas pengiriman form publik `/api/v1/public/orders` per IP per jam. |
 | `PUBLIC_API_BASE_URL` | `http://localhost:8080` | Variabel **frontend**: URL publik backend Axum. |
 
 ### Cara Setup Cloudflare R2 (Production)

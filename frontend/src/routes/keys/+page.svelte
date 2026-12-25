@@ -23,14 +23,18 @@
 	let selectedScopes = $state<Record<ApiScope, boolean>>({
 		'carousels:read': true,
 		'carousels:write': true,
-		'carousels:publish': false
+		'carousels:publish': false,
+		'orders:read': false,
+		'orders:write': false,
+		'research:read': false,
+		'research:write': false
 	});
 	let expiresInDays = $state('');
 
 	let newlyCreatedKey = $state<string | null>(null);
 	let copiedNewKey = $state(false);
 
-	type SnippetTab = 'create' | 'ready' | 'claim' | 'published' | 'failed';
+	type SnippetTab = 'create' | 'ready' | 'claim' | 'published' | 'failed' | 'orders' | 'research';
 	let activeSnippet = $state<SnippetTab>('create');
 	let copiedSnippet = $state(false);
 
@@ -69,6 +73,19 @@
   -H "Authorization: Bearer ${sampleToken}" \\
   -H "Content-Type: application/json" \\
   -d '{"error": "Instagram Graph API rate limit reached"}'`;
+			case 'orders':
+				return `# List orders & jalankan Agent 1 (Guideline + Quote)
+curl -sS "${apiBase}/api/v1/orders?status=intake_pending" \\
+  -H "Authorization: Bearer ${sampleToken}" | jq
+
+curl -sS -X POST "${apiBase}/api/v1/orders/<ORDER_ID>/agents/extract-quote" \\
+  -H "Authorization: Bearer ${sampleToken}" | jq`;
+			case 'research':
+				return `# Kirim kartu ide riset baru (masuk ke Inbox Permission)
+curl -sS -X POST "${apiBase}/api/v1/research" \\
+  -H "Authorization: Bearer ${sampleToken}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"idea_type":"before_after","title":"Margin 4-4-3-3 & Daftar Isi Otomatis","hook":"Sering revisi cuma gara-gara margin?"}'`;
 		}
 	});
 
@@ -256,6 +273,34 @@
 						<p style="color: var(--ink-muted);">claim-next, claim, release, published, failed</p>
 					</div>
 				</label>
+				<label class="flex items-start gap-2.5 rounded-xl border p-2.5 cursor-pointer transition-colors hover:border-[#93C5FD]" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+					<input type="checkbox" class="mt-0.5 accent-[#2563EB]" bind:checked={selectedScopes['orders:read']} />
+					<div class="text-xs">
+						<p class="font-mono font-bold" style="color: var(--ink-primary);">orders:read</p>
+						<p style="color: var(--ink-muted);">List order, detail, stats, download .docx</p>
+					</div>
+				</label>
+				<label class="flex items-start gap-2.5 rounded-xl border p-2.5 cursor-pointer transition-colors hover:border-[#93C5FD]" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+					<input type="checkbox" class="mt-0.5 accent-[#2563EB]" bind:checked={selectedScopes['orders:write']} />
+					<div class="text-xs">
+						<p class="font-mono font-bold" style="color: var(--ink-primary);">orders:write</p>
+						<p style="color: var(--ink-muted);">Create/PATCH order, run Agent 1–3 &amp; flywheel</p>
+					</div>
+				</label>
+				<label class="flex items-start gap-2.5 rounded-xl border p-2.5 cursor-pointer transition-colors hover:border-[#93C5FD]" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+					<input type="checkbox" class="mt-0.5 accent-[#2563EB]" bind:checked={selectedScopes['research:read']} />
+					<div class="text-xs">
+						<p class="font-mono font-bold" style="color: var(--ink-primary);">research:read</p>
+						<p style="color: var(--ink-muted);">Baca kartu ide Research &amp; Ide dan Inbox</p>
+					</div>
+				</label>
+				<label class="flex items-start gap-2.5 rounded-xl border p-2.5 cursor-pointer transition-colors hover:border-[#93C5FD]" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+					<input type="checkbox" class="mt-0.5 accent-[#2563EB]" bind:checked={selectedScopes['research:write']} />
+					<div class="text-xs">
+						<p class="font-mono font-bold" style="color: var(--ink-primary);">research:write</p>
+						<p style="color: var(--ink-muted);">Tambah/edit kartu ide &amp; promote ke Carousel</p>
+					</div>
+				</label>
 			</fieldset>
 
 			<div>
@@ -376,7 +421,9 @@
 				{ id: 'ready', label: 'GET Ready Queue' },
 				{ id: 'claim', label: 'POST Claim Next' },
 				{ id: 'published', label: 'POST Published' },
-				{ id: 'failed', label: 'POST Failed' }
+				{ id: 'failed', label: 'POST Failed' },
+				{ id: 'orders', label: 'Orders Agent 1' },
+				{ id: 'research', label: 'POST Research Ide' }
 			] as tab (tab.id)}
 				<button
 					type="button"

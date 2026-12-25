@@ -18,6 +18,7 @@
 	import InstagramPreview from '#lib/components/InstagramPreview.svelte';
 	import ActivityTimeline from '#lib/components/ActivityTimeline.svelte';
 	import { toast } from '#lib/stores/toast.svelte.ts';
+	import { inbox } from '#lib/stores/inbox.svelte.ts';
 	import {
 		ArrowLeft,
 		Save,
@@ -120,6 +121,7 @@
 		try {
 			const updated = await api.updateCarousel(detail.id, { status: next });
 			syncFromDetail(updated);
+			await inbox.refresh();
 			toast.success(`Status diubah menjadi ${next}`);
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : 'Gagal mengubah status');

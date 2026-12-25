@@ -93,3 +93,70 @@ export async function copyToClipboard(text: string): Promise<boolean> {
 		}
 	}
 }
+
+export function formatIdr(amount: number | null | undefined): string {
+	if (amount === null || amount === undefined || !Number.isFinite(amount)) return '—';
+	return new Intl.NumberFormat('id-ID', {
+		style: 'currency',
+		currency: 'IDR',
+		maximumFractionDigits: 0
+	}).format(amount);
+}
+
+export const ORDER_STATUS_META: Record<
+	string,
+	{ label: string; shortLabel: string; description: string }
+> = {
+	intake_pending: {
+		label: 'Intake Pending',
+		shortLabel: 'Intake',
+		description: 'Order baru masuk, menunggu ekstraksi panduan & quote.'
+	},
+	quoted: {
+		label: 'Quoted',
+		shortLabel: 'Quoted',
+		description: 'Quote & panduan disetujui, siap susun outline.'
+	},
+	outline_approval: {
+		label: 'Outline Approval',
+		shortLabel: 'Outline',
+		description: 'Outline ditahan sampai Eksekutif klik Approve.'
+	},
+	drafting: {
+		label: 'Drafting',
+		shortLabel: 'Drafting',
+		description: 'Outline di-ACC, siap susun teks & build .docx.'
+	},
+	qa_review: {
+		label: 'QA Review',
+		shortLabel: 'QA',
+		description: 'Hasil audit QA menunggu review Eksekutif.'
+	},
+	ready_to_send: {
+		label: 'Ready to Send',
+		shortLabel: 'Ready',
+		description: 'Dokumen lolos QA, siap dikirim ke klien.'
+	},
+	completed_acc: {
+		label: 'Selesai (ACC)',
+		shortLabel: 'ACC',
+		description: 'Order selesai & ACC klien. Siap masuk flywheel konten.'
+	}
+};
+
+export const GATE_TYPE_META: Record<string, { label: string; badge: string }> = {
+	order_quote: { label: 'Quote & Panduan', badge: 'ORDER QUOTE' },
+	order_outline: { label: 'Approval Outline', badge: 'OUTLINE GATE' },
+	order_qa: { label: 'QA Review', badge: 'QA GATE' },
+	research_idea: { label: 'Ide Riset / Flywheel', badge: 'RESEARCH IDE' },
+	carousel_publish: { label: 'Carousel IG Review', badge: 'IG REVIEW' }
+};
+
+export function toWaLink(rawPhone: string, message?: string): string {
+	let digits = rawPhone.replace(/\D/g, '');
+	if (digits.startsWith('0')) {
+		digits = `62${digits.slice(1)}`;
+	}
+	const base = `https://wa.me/${digits}`;
+	return message ? `${base}?text=${encodeURIComponent(message)}` : base;
+}

@@ -112,3 +112,36 @@ where
 
     Ok(())
 }
+
+pub async fn record_order_activity<'e, E>(
+    executor: E,
+    order_id: &str,
+    actor_type: &str,
+    actor_id: &str,
+    actor_label: &str,
+    action: &str,
+    details: serde_json::Value,
+) -> Result<(), AppError>
+where
+    E: sqlx::Executor<'e, Database = sqlx::Sqlite>,
+{
+    let id = Uuid::now_v7().to_string();
+    let now = Utc::now().to_rfc3339();
+    let details_str = serde_json::to_string(&details).unwrap_or_else(|_| "{}".to_string());
+
+    sqlx::query(
+        "INSERT INTO order_activities (id, order_id, actor_type, actor_id, actor_label, action, details, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(id)
+    .bind(order_id)
+    .bind(actor_type)
+    .bind(actor_id)
+    .bind(actor_label)
+    .bind(action)
+    .bind(details_str)
+    .bind(now)
+    .execute(executor)
+    .await?;
+
+    Ok(())
+}

@@ -1,0 +1,1917 @@
+use std::collections::HashMap;
+
+use axum::{
+    extract::{Multipart, Path, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use chrono::{DateTime, Duration, Utc};
+use rand::{distributions::Alphanumeric, Rng};
+use serde_json::json;
+use sqlx::{QueryBuilder, Sqlite};
+use uuid::Uuid;
+
+use crate::{
+    agents::{
+        permission_payload_for_quote, run_agent1_guideline_and_quote, run_agent2_draft_sections,
+        run_agent2_outline, run_agent3_qa_review, run_flywheel_anonymizer, OrderAgentInput,
+    },
+    auth::Principal,
+    db::record_order_activity,
+    docx_engine::{build_formatted_docx, extract_text_from_upload},
+    error::AppError,
+    media::sanitize_filename,
+    models::{
+        ApiScope, DraftChapter, ExtractedGuideline, ListOrdersQuery, OrderActivityDto,
+        OrderDetailDto, OrderDto, OrderFileDto, OrderListResponse, OrderStatsResponse, OrderStatus,
+        OrderStatusCounts, OutlineChapter, PackageType, PermissionGateType, PermissionStatus,
+        PublicOrderCreateResponse, PublicOrderStatusResponse, QaReport, QuoteEstimate, ReportType,
+        ResearchIdeaDto, UpdateOrderRequest,
+    },
+    routes::{
+        permissions::{
+            auto_resolve_pending_permissions, permission_row_to_dto, upsert_pending_permission,
+            PermissionRow,
+        },
+        research::fetch_research_idea,
+    },
+    AppState,
+};
+
+const MAX_ORDER_FILE_BYTES: usize = 15 * 1024 * 1024;
+const MAX_ORDER_FILES: usize = 15;
+
+#[derive(sqlx::FromRow)]
+struct OrderRow {
+    id: String,
+    order_code: String,
+    client_name: String,
+    client_wa: String,
+    report_type: String,
+    package_type: String,
+    deadline_at: String,
+    status: String,
+    raw_notes: String,
+    guideline_text: String,
+    raw_docx_extracted_text: String,
+    extracted_guideline_json: Option<String>,
+    quote_estimate_json: Option<String>,
+    wa_reply_draft: Option<String>,
+    outline_json: Option<String>,
+    draft_sections_json: Option<String>,
+    generated_docx_key: Option<String>,
+    generated_docx_filename: Option<String>,
+    generated_docx_size_bytes: Option<i64>,
+    qa_report_json: Option<String>,
+    flywheel_idea_id: Option<String>,
+    created_by: String,
+    created_at: String,
+    updated_at: String,
+    completed_at: Option<String>,
+}
+
+#[derive(sqlx::FromRow)]
+struct OrderFileRow {
+    id: String,
+    order_id: String,
+    file_kind: String,
+    storage_key: String,
+    filename: String,
+    mime_type: String,
+    size_bytes: i64,
+    created_at: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct OrderActivityRow {
+    id: String,
+    order_id: String,
+    actor_type: String,
+    actor_id: String,
+    actor_label: String,
+    action: String,
+    details: String,
+    created_at: String,
+}
+
+struct PendingOrderFile {
+    file_kind: String,
+    filename: String,
+    mime_type: String,
+    ext: String,
+    bytes: Vec<u8>,
+}
+
+fn file_row_to_dto(row: OrderFileRow, state: &AppState) -> OrderFileDto {
+    let url = state.storage.public_url(&row.storage_key);
+    OrderFileDto {
+        id: row.id,
+        order_id: row.order_id,
+        file_kind: row.file_kind,
+        storage_key: row.storage_key,
+        url,
+        filename: row.filename,
+        mime_type: row.mime_type,
+        size_bytes: row.size_bytes,
+        created_at: row.created_at,
+    }
+}
+
+fn order_row_to_dto(row: OrderRow, files: Vec<OrderFileDto>) -> OrderDto {
+    let extracted_guideline: Option<ExtractedGuideline> = row
+        .extracted_guideline_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+    let quote_estimate: Option<QuoteEstimate> = row
+        .quote_estimate_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+    let outline: Option<Vec<OutlineChapter>> = row
+        .outline_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+    let draft_sections: Option<Vec<DraftChapter>> = row
+        .draft_sections_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+    let qa_report: Option<QaReport> = row
+        .qa_report_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+
+    OrderDto {
+        id: row.id,
+        order_code: row.order_code,
+        client_name: row.client_name,
+        client_wa: row.client_wa,
+        report_type: ReportType::from_db(&row.report_type),
+        package_type: PackageType::from_db(&row.package_type),
+        deadline_at: row.deadline_at,
+        status: OrderStatus::from_db(&row.status),
+        raw_notes: row.raw_notes,
+        guideline_text: row.guideline_text,
+        raw_docx_extracted_text: row.raw_docx_extracted_text,
+        extracted_guideline,
+        quote_estimate,
+        wa_reply_draft: row.wa_reply_draft,
+        outline,
+        draft_sections,
+        generated_docx_filename: row.generated_docx_filename,
+        generated_docx_size_bytes: row.generated_docx_size_bytes,
+        qa_report,
+        flywheel_idea_id: row.flywheel_idea_id,
+        created_by: row.created_by,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        completed_at: row.completed_at,
+        files,
+    }
+}
+
+fn generate_order_code() -> String {
+    let suffix: String = rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .filter(|b| b.is_ascii_alphanumeric())
+        .take(4)
+        .map(|b| (b as char).to_ascii_uppercase())
+        .collect();
+    let date_part = Utc::now().format("%y%m%d");
+    format!("DF-{date_part}-{suffix}")
+}
+
+fn normalize_deadline(raw: &str) -> Result<String, AppError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok((Utc::now() + Duration::days(3)).to_rfc3339());
+    }
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Ok(dt.with_timezone(&Utc).to_rfc3339());
+    }
+    // Accept YYYY-MM-DD or YYYY-MM-DDTHH:MM from HTML inputs
+    if let Ok(ndt) = chrono::NaiveDateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M") {
+        return Ok(DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc).to_rfc3339());
+    }
+    if let Ok(nd) = chrono::NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
+        let ndt = nd.and_hms_opt(17, 0, 0).expect("valid time");
+        return Ok(DateTime::<Utc>::from_naive_utc_and_offset(ndt, Utc).to_rfc3339());
+    }
+    Err(AppError::BadRequest(format!(
+        "Invalid deadline_at format: {raw}"
+    )))
+}
+
+fn validate_order_upload(
+    filename: &str,
+    bytes: &[u8],
+    kind: &str,
+) -> Result<(String, String), AppError> {
+    if bytes.is_empty() {
+        return Err(AppError::BadRequest(format!("File '{filename}' is empty")));
+    }
+    if bytes.len() > MAX_ORDER_FILE_BYTES {
+        return Err(AppError::PayloadTooLarge(format!(
+            "File '{filename}' exceeds 15 MB limit"
+        )));
+    }
+    let ext = filename
+        .rsplit('.')
+        .next()
+        .map(str::to_lowercase)
+        .unwrap_or_default();
+
+    let allowed = match kind {
+        "raw_docx" => matches!(ext.as_str(), "docx" | "txt" | "md"),
+        "photo" => matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp"),
+        "guideline" => matches!(
+            ext.as_str(),
+            "pdf" | "docx" | "txt" | "md" | "png" | "jpg" | "jpeg" | "webp"
+        ),
+        _ => false,
+    };
+
+    if !allowed {
+        return Err(AppError::BadRequest(format!(
+            "Unsupported file extension '.{ext}' for field '{kind}' ({filename})"
+        )));
+    }
+
+    let mime = match ext.as_str() {
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "pdf" => "application/pdf",
+        "txt" | "md" => "text/plain; charset=utf-8",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        _ => "application/octet-stream",
+    };
+
+    Ok((mime.to_string(), ext))
+}
+
+async fn fetch_order_files_map(
+    state: &AppState,
+    order_ids: &[String],
+) -> Result<HashMap<String, Vec<OrderFileDto>>, AppError> {
+    let mut map: HashMap<String, Vec<OrderFileDto>> = HashMap::new();
+    if order_ids.is_empty() {
+        return Ok(map);
+    }
+
+    let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+        "SELECT id, order_id, file_kind, storage_key, filename, mime_type, size_bytes, created_at \
+         FROM order_files WHERE order_id IN (",
+    );
+    let mut sep = qb.separated(", ");
+    for id in order_ids {
+        sep.push_bind(id);
+    }
+    sep.push_unseparated(") ORDER BY created_at ASC");
+
+    let rows: Vec<OrderFileRow> = qb.build_query_as().fetch_all(&state.pool).await?;
+    for row in rows {
+        let oid = row.order_id.clone();
+        map.entry(oid)
+            .or_default()
+            .push(file_row_to_dto(row, state));
+    }
+    Ok(map)
+}
+
+async fn fetch_order_row(state: &AppState, id: &str) -> Result<OrderRow, AppError> {
+    sqlx::query_as(
+        "SELECT id, order_code, client_name, client_wa, report_type, package_type, deadline_at, \
+         status, raw_notes, guideline_text, raw_docx_extracted_text, extracted_guideline_json, \
+         quote_estimate_json, wa_reply_draft, outline_json, draft_sections_json, \
+         generated_docx_key, generated_docx_filename, generated_docx_size_bytes, qa_report_json, \
+         flywheel_idea_id, created_by, created_at, updated_at, completed_at \
+         FROM orders WHERE id = ?",
+    )
+    .bind(id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Order not found".to_string()))
+}
+
+async fn fetch_order_detail(state: &AppState, id: &str) -> Result<OrderDetailDto, AppError> {
+    let row = fetch_order_row(state, id).await?;
+    let file_rows: Vec<OrderFileRow> = sqlx::query_as(
+        "SELECT id, order_id, file_kind, storage_key, filename, mime_type, size_bytes, created_at \
+         FROM order_files WHERE order_id = ? ORDER BY created_at ASC",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+    let files = file_rows
+        .into_iter()
+        .map(|f| file_row_to_dto(f, state))
+        .collect();
+
+    let act_rows: Vec<OrderActivityRow> = sqlx::query_as(
+        "SELECT id, order_id, actor_type, actor_id, actor_label, action, details, created_at \
+         FROM order_activities WHERE order_id = ? ORDER BY created_at DESC LIMIT 100",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+    let activities = act_rows
+        .into_iter()
+        .map(|a| OrderActivityDto {
+            id: a.id,
+            order_id: a.order_id,
+            actor_type: a.actor_type,
+            actor_id: a.actor_id,
+            actor_label: a.actor_label,
+            action: a.action,
+            details: serde_json::from_str(&a.details).unwrap_or_else(|_| json!({})),
+            created_at: a.created_at,
+        })
+        .collect();
+
+    let perm_rows: Vec<PermissionRow> = sqlx::query_as(
+        "SELECT id, gate_type, entity_type, entity_id, title, summary, payload_json, \
+         status, decision_note, decided_by, decided_at, created_by, created_at \
+         FROM permission_requests \
+         WHERE entity_type = 'order' AND entity_id = ? AND status = 'pending' \
+         ORDER BY created_at DESC",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+    let pending_permissions = perm_rows.into_iter().map(permission_row_to_dto).collect();
+
+    Ok(OrderDetailDto {
+        order: order_row_to_dto(row, files),
+        activities,
+        pending_permissions,
+    })
+}
+
+async fn parse_order_multipart(
+    mut multipart: Multipart,
+) -> Result<
+    (
+        String,
+        String,
+        ReportType,
+        PackageType,
+        String,
+        String,
+        String,
+        Vec<PendingOrderFile>,
+    ),
+    AppError,
+> {
+    let mut client_name = String::new();
+    let mut client_wa = String::new();
+    let mut report_type = ReportType::Pkl;
+    let mut package_type = PackageType::PaketLengkap;
+    let mut deadline_raw = String::new();
+    let mut raw_notes = String::new();
+    let mut guideline_text = String::new();
+    let mut files: Vec<PendingOrderFile> = Vec::new();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("Failed reading multipart field: {e}")))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "client_name" => client_name = field.text().await.map_err(bad_mp)?,
+            "client_wa" => client_wa = field.text().await.map_err(bad_mp)?,
+            "report_type" => {
+                let v = field.text().await.map_err(bad_mp)?;
+                report_type = ReportType::parse(&v)
+                    .ok_or_else(|| AppError::BadRequest(format!("Invalid report_type '{v}'")))?;
+            }
+            "package_type" => {
+                let v = field.text().await.map_err(bad_mp)?;
+                package_type = PackageType::parse(&v)
+                    .ok_or_else(|| AppError::BadRequest(format!("Invalid package_type '{v}'")))?;
+            }
+            "deadline_at" | "deadline" => deadline_raw = field.text().await.map_err(bad_mp)?,
+            "raw_notes" | "notes" => raw_notes = field.text().await.map_err(bad_mp)?,
+            "guideline_text" => guideline_text = field.text().await.map_err(bad_mp)?,
+            "raw_docx" | "guideline_file" | "guideline" | "photos" | "photo" => {
+                if files.len() >= MAX_ORDER_FILES {
+                    return Err(AppError::BadRequest(format!(
+                        "Maximum {MAX_ORDER_FILES} files per order"
+                    )));
+                }
+                let kind = match name.as_str() {
+                    "raw_docx" => "raw_docx",
+                    "photos" | "photo" => "photo",
+                    _ => "guideline",
+                };
+                let filename = sanitize_filename(field.file_name(), "upload.bin");
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::BadRequest(format!("Failed reading file bytes: {e}")))?
+                    .to_vec();
+                if bytes.is_empty() {
+                    continue;
+                }
+                let (mime_type, ext) = validate_order_upload(&filename, &bytes, kind)?;
+                files.push(PendingOrderFile {
+                    file_kind: kind.to_string(),
+                    filename,
+                    mime_type,
+                    ext,
+                    bytes,
+                });
+            }
+            _ => {}
+        }
+    }
+
+    let client_name = client_name.trim().to_string();
+    let client_wa = client_wa.trim().to_string();
+    if client_name.is_empty() {
+        return Err(AppError::BadRequest("Nama klien wajib diisi".to_string()));
+    }
+    if client_wa.is_empty() {
+        return Err(AppError::BadRequest(
+            "Nomor WA klien wajib diisi".to_string(),
+        ));
+    }
+
+    let deadline_at = normalize_deadline(&deadline_raw)?;
+
+    Ok((
+        client_name,
+        client_wa,
+        report_type,
+        package_type,
+        deadline_at,
+        raw_notes,
+        guideline_text,
+        files,
+    ))
+}
+
+fn bad_mp(e: axum::extract::multipart::MultipartError) -> AppError {
+    AppError::BadRequest(format!("Invalid multipart text field: {e}"))
+}
+
+async fn create_order_internal(
+    state: &AppState,
+    multipart: Multipart,
+    actor_type: &str,
+    actor_id: &str,
+    actor_label: &str,
+) -> Result<OrderDetailDto, AppError> {
+    let (
+        client_name,
+        client_wa,
+        report_type,
+        package_type,
+        deadline_at,
+        raw_notes,
+        mut guideline_text,
+        pending_files,
+    ) = parse_order_multipart(multipart).await?;
+
+    let order_id = Uuid::now_v7().to_string();
+    let order_code = generate_order_code();
+    let now = Utc::now().to_rfc3339();
+
+    let mut raw_docx_extracted = String::new();
+    let mut photo_filenames = Vec::new();
+    let mut has_raw_docx = false;
+    let mut has_guideline_file = false;
+
+    for f in &pending_files {
+        match f.file_kind.as_str() {
+            "raw_docx" => {
+                has_raw_docx = true;
+                let txt = extract_text_from_upload(&f.bytes, &f.filename, &f.mime_type);
+                if !txt.trim().is_empty() {
+                    if !raw_docx_extracted.is_empty() {
+                        raw_docx_extracted.push_str("\n\n");
+                    }
+                    raw_docx_extracted.push_str(&txt);
+                }
+            }
+            "guideline" => {
+                has_guideline_file = true;
+                let txt = extract_text_from_upload(&f.bytes, &f.filename, &f.mime_type);
+                if !txt.trim().is_empty() {
+                    if !guideline_text.trim().is_empty() {
+                        guideline_text.push_str("\n\n");
+                    }
+                    guideline_text.push_str(&txt);
+                }
+            }
+            "photo" => photo_filenames.push(f.filename.clone()),
+            _ => {}
+        }
+    }
+
+    // Upload files to storage
+    let mut uploaded: Vec<(String, String, PendingOrderFile)> = Vec::new();
+    for f in pending_files {
+        let fid = Uuid::now_v7().to_string();
+        let storage_key = format!("orders/{order_id}/{fid}.{}", f.ext);
+        if let Err(err) = state
+            .storage
+            .put_object(&storage_key, f.bytes.clone(), &f.mime_type)
+            .await
+        {
+            for (_, prev_key, _) in &uploaded {
+                let _ = state.storage.delete_object(prev_key).await;
+            }
+            return Err(err);
+        }
+        uploaded.push((fid, storage_key, f));
+    }
+
+    // Run Agent 1 immediately so Inbox Permission receives quote & extracted guidelines
+    let agent1 = run_agent1_guideline_and_quote(
+        &state.config,
+        &OrderAgentInput {
+            order_code: &order_code,
+            client_name: &client_name,
+            client_wa: &client_wa,
+            report_type,
+            package_type,
+            deadline_at: &deadline_at,
+            raw_notes: &raw_notes,
+            guideline_text: &guideline_text,
+            raw_docx_extracted_text: &raw_docx_extracted,
+            photo_filenames: &photo_filenames,
+            has_raw_docx,
+            has_guideline_file,
+        },
+    )
+    .await;
+
+    let guideline_json =
+        serde_json::to_string(&agent1.guideline).unwrap_or_else(|_| "{}".to_string());
+    let quote_json = serde_json::to_string(&agent1.quote).unwrap_or_else(|_| "{}".to_string());
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO orders (id, order_code, client_name, client_wa, report_type, package_type, \
+         deadline_at, status, raw_notes, guideline_text, raw_docx_extracted_text, \
+         extracted_guideline_json, quote_estimate_json, wa_reply_draft, created_by, created_at, updated_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, 'intake_pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&order_id)
+    .bind(&order_code)
+    .bind(&client_name)
+    .bind(&client_wa)
+    .bind(report_type.as_str())
+    .bind(package_type.as_str())
+    .bind(&deadline_at)
+    .bind(&raw_notes)
+    .bind(&guideline_text)
+    .bind(&raw_docx_extracted)
+    .bind(&guideline_json)
+    .bind(&quote_json)
+    .bind(&agent1.wa_reply_draft)
+    .bind(actor_label)
+    .bind(&now)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    for (fid, key, f) in uploaded {
+        sqlx::query(
+            "INSERT INTO order_files (id, order_id, file_kind, storage_key, filename, mime_type, size_bytes, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&fid)
+        .bind(&order_id)
+        .bind(&f.file_kind)
+        .bind(&key)
+        .bind(&f.filename)
+        .bind(&f.mime_type)
+        .bind(f.bytes.len() as i64)
+        .bind(&now)
+        .execute(&mut *tx)
+        .await?;
+    }
+
+    record_order_activity(
+        &mut *tx,
+        &order_id,
+        actor_type,
+        actor_id,
+        actor_label,
+        "created",
+        json!({
+            "order_code": order_code,
+            "report_type": report_type.as_str(),
+            "package_type": package_type.as_str(),
+            "used_llm": agent1.used_llm
+        }),
+    )
+    .await?;
+
+    upsert_pending_permission(
+        &mut tx,
+        PermissionGateType::OrderQuote,
+        "order",
+        &order_id,
+        &format!("Quote & Panduan: {order_code} ({client_name})"),
+        &format!(
+            "Laporan {} ({}) • Margin {}-{}-{}-{} cm • Estimasi Rp {}",
+            report_type.label(),
+            package_type.label(),
+            agent1.guideline.margin_cm.top,
+            agent1.guideline.margin_cm.left,
+            agent1.guideline.margin_cm.bottom,
+            agent1.guideline.margin_cm.right,
+            agent1.quote.total_price_idr
+        ),
+        permission_payload_for_quote(
+            &order_code,
+            &agent1.guideline,
+            &agent1.quote,
+            &agent1.wa_reply_draft,
+        ),
+        "agent:guideline-quote",
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    fetch_order_detail(state, &order_id).await
+}
+
+fn client_ip_from_headers(headers: &HeaderMap) -> String {
+    headers
+        .get("cf-connecting-ip")
+        .or_else(|| headers.get("x-forwarded-for"))
+        .or_else(|| headers.get("x-real-ip"))
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.split(',').next())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("unknown")
+        .to_string()
+}
+
+// ---------- Public Client Intake Endpoints ----------
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/public/orders",
+    tag = "Public Intake",
+    responses(
+        (status = 201, description = "Order submitted publicly", body = PublicOrderCreateResponse),
+        (status = 429, description = "Rate limit exceeded")
+    )
+)]
+pub async fn public_create_order(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    multipart: Multipart,
+) -> Result<(StatusCode, Json<PublicOrderCreateResponse>), AppError> {
+    let ip = client_ip_from_headers(&headers);
+    if !state
+        .intake_rate_limiter
+        .check_and_record(&ip, state.config.public_intake_rate_limit_per_hour)
+    {
+        return Err(AppError::TooManyRequests(
+            "Terlalu banyak pengiriman order dari alamat IP ini. Coba lagi nanti.".to_string(),
+        ));
+    }
+
+    let detail =
+        create_order_internal(&state, multipart, "public", &ip, "client:public-intake").await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(PublicOrderCreateResponse {
+            order_code: detail.order.order_code,
+            status: detail.order.status,
+            report_type: detail.order.report_type,
+            package_type: detail.order.package_type,
+            deadline_at: detail.order.deadline_at,
+            estimated_total_idr: detail.order.quote_estimate.as_ref().map(|q| q.total_price_idr),
+            urgency_level: detail.order.quote_estimate.as_ref().map(|q| q.urgency_level.clone()),
+            message: "Order diterima! Tim diformat.id sedang mengecek panduan dan segera menghubungimu lewat WhatsApp.".to_string(),
+        }),
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/public/orders/{order_code}",
+    tag = "Public Intake",
+    params(("order_code" = String, Path, description = "Order tracking code")),
+    responses(
+        (status = 200, description = "Public non-PII order status", body = PublicOrderStatusResponse),
+        (status = 404, description = "Order not found")
+    )
+)]
+pub async fn public_order_status(
+    State(state): State<AppState>,
+    Path(order_code): Path<String>,
+) -> Result<Json<PublicOrderStatusResponse>, AppError> {
+    let row: OrderRow = sqlx::query_as(
+        "SELECT id, order_code, client_name, client_wa, report_type, package_type, deadline_at, \
+         status, raw_notes, guideline_text, raw_docx_extracted_text, extracted_guideline_json, \
+         quote_estimate_json, wa_reply_draft, outline_json, draft_sections_json, \
+         generated_docx_key, generated_docx_filename, generated_docx_size_bytes, qa_report_json, \
+         flywheel_idea_id, created_by, created_at, updated_at, completed_at \
+         FROM orders WHERE UPPER(order_code) = UPPER(?)",
+    )
+    .bind(order_code.trim())
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("Kode order tidak ditemukan".to_string()))?;
+
+    let quote: Option<QuoteEstimate> = row
+        .quote_estimate_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+
+    Ok(Json(PublicOrderStatusResponse {
+        order_code: row.order_code,
+        status: OrderStatus::from_db(&row.status),
+        report_type: ReportType::from_db(&row.report_type),
+        package_type: PackageType::from_db(&row.package_type),
+        deadline_at: row.deadline_at,
+        estimated_total_idr: quote.map(|q| q.total_price_idr),
+        has_docx: row.generated_docx_key.is_some(),
+        updated_at: row.updated_at,
+    }))
+}
+
+// ---------- Authenticated Admin / Agent Orders Endpoints ----------
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/orders/stats",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Order pipeline stats", body = OrderStatsResponse)
+    )
+)]
+pub async fn get_order_stats(
+    State(state): State<AppState>,
+    principal: Principal,
+) -> Result<Json<OrderStatsResponse>, AppError> {
+    principal.require_scope(ApiScope::OrdersRead)?;
+
+    let rows: Vec<(String, i64)> =
+        sqlx::query_as("SELECT status, COUNT(*) FROM orders GROUP BY status")
+            .fetch_all(&state.pool)
+            .await?;
+
+    let mut counts = OrderStatusCounts {
+        intake_pending: 0,
+        quoted: 0,
+        outline_approval: 0,
+        drafting: 0,
+        qa_review: 0,
+        ready_to_send: 0,
+        completed_acc: 0,
+    };
+    let mut total_orders = 0i64;
+    for (st, c) in rows {
+        total_orders += c;
+        match st.as_str() {
+            "intake_pending" => counts.intake_pending = c,
+            "quoted" => counts.quoted = c,
+            "outline_approval" => counts.outline_approval = c,
+            "drafting" => counts.drafting = c,
+            "qa_review" => counts.qa_review = c,
+            "ready_to_send" => counts.ready_to_send = c,
+            "completed_acc" => counts.completed_acc = c,
+            _ => {}
+        }
+    }
+
+    let due_cutoff = (Utc::now() + Duration::hours(48)).to_rfc3339();
+    let (due_soon_count,): (i64,) = sqlx::query_as(
+        "SELECT COUNT(*) FROM orders WHERE status != 'completed_acc' AND deadline_at <= ?",
+    )
+    .bind(&due_cutoff)
+    .fetch_one(&state.pool)
+    .await?;
+
+    let completed_quotes: Vec<(Option<String>,)> =
+        sqlx::query_as("SELECT quote_estimate_json FROM orders WHERE status = 'completed_acc'")
+            .fetch_all(&state.pool)
+            .await?;
+    let mut completed_revenue_idr = 0i64;
+    for (q_opt,) in completed_quotes {
+        if let Some(q_json) = q_opt {
+            if let Ok(q) = serde_json::from_str::<QuoteEstimate>(&q_json) {
+                completed_revenue_idr += q.total_price_idr;
+            }
+        }
+    }
+
+    Ok(Json(OrderStatsResponse {
+        total_orders,
+        due_soon_count,
+        completed_revenue_idr,
+        by_status: counts,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/orders",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    params(ListOrdersQuery),
+    responses(
+        (status = 200, description = "Paginated list of orders", body = OrderListResponse)
+    )
+)]
+pub async fn list_orders(
+    State(state): State<AppState>,
+    principal: Principal,
+    Query(query): Query<ListOrdersQuery>,
+) -> Result<Json<OrderListResponse>, AppError> {
+    principal.require_scope(ApiScope::OrdersRead)?;
+
+    let limit = query.limit.unwrap_or(50).clamp(1, 100);
+    let offset = query.offset.unwrap_or(0).max(0);
+
+    let status = query
+        .status
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+        .map(str::to_lowercase);
+    let report_type = query
+        .report_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "all")
+        .map(str::to_lowercase);
+    let search = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("%{}%", s.to_lowercase()));
+
+    let apply_filters = |qb: &mut QueryBuilder<Sqlite>| {
+        qb.push(" WHERE 1=1");
+        if let Some(ref st) = status {
+            qb.push(" AND status = ").push_bind(st.clone());
+        }
+        if let Some(ref rt) = report_type {
+            qb.push(" AND report_type = ").push_bind(rt.clone());
+        }
+        if let Some(ref pat) = search {
+            qb.push(" AND (LOWER(client_name) LIKE ")
+                .push_bind(pat.clone())
+                .push(" OR LOWER(order_code) LIKE ")
+                .push_bind(pat.clone())
+                .push(" OR LOWER(client_wa) LIKE ")
+                .push_bind(pat.clone())
+                .push(")");
+        }
+    };
+
+    let mut count_qb: QueryBuilder<Sqlite> = QueryBuilder::new("SELECT COUNT(*) FROM orders");
+    apply_filters(&mut count_qb);
+    let (total,): (i64,) = count_qb.build_query_as().fetch_one(&state.pool).await?;
+
+    let mut data_qb: QueryBuilder<Sqlite> = QueryBuilder::new(
+        "SELECT id, order_code, client_name, client_wa, report_type, package_type, deadline_at, \
+         status, raw_notes, guideline_text, raw_docx_extracted_text, extracted_guideline_json, \
+         quote_estimate_json, wa_reply_draft, outline_json, draft_sections_json, \
+         generated_docx_key, generated_docx_filename, generated_docx_size_bytes, qa_report_json, \
+         flywheel_idea_id, created_by, created_at, updated_at, completed_at FROM orders",
+    );
+    apply_filters(&mut data_qb);
+
+    match query.sort.as_deref() {
+        Some("deadline_asc") => data_qb.push(" ORDER BY deadline_at ASC"),
+        Some("updated_desc") => data_qb.push(" ORDER BY updated_at DESC"),
+        _ => data_qb.push(" ORDER BY created_at DESC"),
+    };
+    data_qb
+        .push(" LIMIT ")
+        .push_bind(limit)
+        .push(" OFFSET ")
+        .push_bind(offset);
+
+    let rows: Vec<OrderRow> = data_qb.build_query_as().fetch_all(&state.pool).await?;
+    let ids: Vec<String> = rows.iter().map(|r| r.id.clone()).collect();
+    let mut files_map = fetch_order_files_map(&state, &ids).await?;
+
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            let files = files_map.remove(&row.id).unwrap_or_default();
+            order_row_to_dto(row, files)
+        })
+        .collect();
+
+    Ok(Json(OrderListResponse {
+        items,
+        total,
+        limit,
+        offset,
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/orders",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 201, description = "Order created by admin/agent", body = OrderDetailDto)
+    )
+)]
+pub async fn create_order(
+    State(state): State<AppState>,
+    principal: Principal,
+    multipart: Multipart,
+) -> Result<(StatusCode, Json<OrderDetailDto>), AppError> {
+    principal.require_scope(ApiScope::OrdersWrite)?;
+    let (actor_type, actor_id, actor_label) = principal.actor_tuple();
+    let detail =
+        create_order_internal(&state, multipart, actor_type, &actor_id, &actor_label).await?;
+    Ok((StatusCode::CREATED, Json(detail)))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/orders/{id}",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "Order ID")),
+    responses(
+        (status = 200, description = "Order detail", body = OrderDetailDto),
+        (status = 404, description = "Not found")
+    )
+)]
+pub async fn get_order(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<String>,
+) -> Result<Json<OrderDetailDto>, AppError> {
+    principal.require_scope(ApiScope::OrdersRead)?;
+    Ok(Json(fetch_order_detail(&state, &id).await?))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/api/v1/orders/{id}",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "Order ID")),
+    request_body = UpdateOrderRequest,
+    responses(
+        (status = 200, description = "Order updated", body = OrderDetailDto),
+        (status = 404, description = "Not found")
+    )
+)]
+pub async fn update_order(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<String>,
+    Json(payload): Json<UpdateOrderRequest>,
+) -> Result<Json<OrderDetailDto>, AppError> {
+    principal.require_scope(ApiScope::OrdersWrite)?;
+    let existing = fetch_order_row(&state, &id).await?;
+    let (actor_type, actor_id, actor_label) = principal.actor_tuple();
+
+    let client_name = payload.client_name.unwrap_or(existing.client_name);
+    let client_wa = payload.client_wa.unwrap_or(existing.client_wa);
+    let report_type = payload
+        .report_type
+        .map(|r| r.as_str().to_string())
+        .unwrap_or(existing.report_type);
+    let package_type = payload
+        .package_type
+        .map(|p| p.as_str().to_string())
+        .unwrap_or(existing.package_type);
+    let deadline_at = match payload.deadline_at {
+        Some(raw) => normalize_deadline(&raw)?,
+        None => existing.deadline_at,
+    };
+    let old_status = existing.status;
+    let new_status = payload
+        .status
+        .map(|s| s.as_str().to_string())
+        .unwrap_or_else(|| old_status.clone());
+    let raw_notes = payload.raw_notes.unwrap_or(existing.raw_notes);
+    let guideline_text = payload.guideline_text.unwrap_or(existing.guideline_text);
+    let extracted_guideline_json = payload
+        .extracted_guideline
+        .map(|g| serde_json::to_string(&g).unwrap_or_else(|_| "{}".to_string()))
+        .or(existing.extracted_guideline_json);
+    let quote_estimate_json = payload
+        .quote_estimate
+        .map(|q| serde_json::to_string(&q).unwrap_or_else(|_| "{}".to_string()))
+        .or(existing.quote_estimate_json);
+    let wa_reply_draft = payload.wa_reply_draft.or(existing.wa_reply_draft);
+    let outline_json = payload
+        .outline
+        .map(|o| serde_json::to_string(&o).unwrap_or_else(|_| "[]".to_string()))
+        .or(existing.outline_json);
+
+    let now = Utc::now().to_rfc3339();
+    let completed_at = if new_status == "completed_acc" {
+        existing.completed_at.or_else(|| Some(now.clone()))
+    } else {
+        existing.completed_at
+    };
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "UPDATE orders SET client_name = ?, client_wa = ?, report_type = ?, package_type = ?, \
+         deadline_at = ?, status = ?, raw_notes = ?, guideline_text = ?, \
+         extracted_guideline_json = ?, quote_estimate_json = ?, wa_reply_draft = ?, \
+         outline_json = ?, updated_at = ?, completed_at = ? WHERE id = ?",
+    )
+    .bind(&client_name)
+    .bind(&client_wa)
+    .bind(&report_type)
+    .bind(&package_type)
+    .bind(&deadline_at)
+    .bind(&new_status)
+    .bind(&raw_notes)
+    .bind(&guideline_text)
+    .bind(&extracted_guideline_json)
+    .bind(&quote_estimate_json)
+    .bind(&wa_reply_draft)
+    .bind(&outline_json)
+    .bind(&now)
+    .bind(&completed_at)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
+
+    if old_status != new_status {
+        record_order_activity(
+            &mut *tx,
+            &id,
+            actor_type,
+            &actor_id,
+            &actor_label,
+            "status_changed",
+            json!({ "from": old_status, "to": new_status }),
+        )
+        .await?;
+
+        // Keep Inbox Permission synced if changed directly from Order page
+        if new_status == "quoted" {
+            auto_resolve_pending_permissions(
+                &mut *tx,
+                "order",
+                &id,
+                PermissionGateType::OrderQuote,
+                PermissionStatus::Approved,
+                &actor_label,
+                Some("Approved directly from Order page"),
+            )
+            .await?;
+        } else if new_status == "drafting" {
+            auto_resolve_pending_permissions(
+                &mut *tx,
+                "order",
+                &id,
+                PermissionGateType::OrderOutline,
+                PermissionStatus::Approved,
+                &actor_label,
+                Some("Approved directly from Order page"),
+            )
+            .await?;
+        } else if new_status == "ready_to_send" {
+            auto_resolve_pending_permissions(
+                &mut *tx,
+                "order",
+                &id,
+                PermissionGateType::OrderQa,
+                PermissionStatus::Approved,
+                &actor_label,
+                Some("Approved directly from Order page"),
+            )
+            .await?;
+        }
+    } else {
+        record_order_activity(
+            &mut *tx,
+            &id,
+            actor_type,
+            &actor_id,
+            &actor_label,
+            "updated",
+            json!({ "status": new_status }),
+        )
+        .await?;
+    }
+
+    tx.commit().await?;
+
+    Ok(Json(fetch_order_detail(&state, &id).await?))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/orders/{id}",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "Order ID")),
+    responses(
+        (status = 204, description = "Order and files deleted"),
+        (status = 404, description = "Not found")
+    )
+)]
+pub async fn delete_order(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<String>,
+) -> Result<StatusCode, AppError> {
+    principal.require_scope(ApiScope::OrdersWrite)?;
+    let row = fetch_order_row(&state, &id).await?;
+
+    let keys: Vec<(String,)> =
+        sqlx::query_as("SELECT storage_key FROM order_files WHERE order_id = ?")
+            .bind(&id)
+            .fetch_all(&state.pool)
+            .await?;
+
+    for (key,) in keys {
+        let _ = state.storage.delete_object(&key).await;
+    }
+    if let Some(docx_key) = row.generated_docx_key {
+        let _ = state.storage.delete_object(&docx_key).await;
+    }
+
+    sqlx::query("DELETE FROM permission_requests WHERE entity_type = 'order' AND entity_id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    sqlx::query("DELETE FROM orders WHERE id = ?")
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/orders/{id}/files",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "Order ID")),
+    responses(
+        (status = 200, description = "Files uploaded to order", body = OrderDetailDto)
+    )
+)]
+pub async fn add_order_files(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<String>,
+    mut multipart: Multipart,
+) -> Result<Json<OrderDetailDto>, AppError> {
+    principal.require_scope(ApiScope::OrdersWrite)?;
+    let row = fetch_order_row(&state, &id).await?;
+    let (actor_type, actor_id, actor_label) = principal.actor_tuple();
+
+    let mut raw_docx_append = String::new();
+    let mut guideline_append = String::new();
+    let mut added_count = 0usize;
+    let now = Utc::now().to_rfc3339();
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("Failed reading multipart field: {e}")))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        let kind = match name.as_str() {
+            "raw_docx" => "raw_docx",
+            "photos" | "photo" => "photo",
+            "guideline_file" | "guideline" => "guideline",
+            _ => continue,
+        };
+        let filename = sanitize_filename(field.file_name(), "upload.bin");
+        let bytes = field
+            .bytes()
+            .await
+            .map_err(|e| AppError::BadRequest(format!("Failed reading bytes: {e}")))?
+            .to_vec();
+        if bytes.is_empty() {
+            continue;
+        }
+        let (mime_type, ext) = validate_order_upload(&filename, &bytes, kind)?;
+
+        if kind == "raw_docx" {
+            let txt = extract_text_from_upload(&bytes, &filename, &mime_type);
+            if !txt.is_empty() {
+                raw_docx_append.push_str(&format!("\n\n{txt}"));
+            }
+        } else if kind == "guideline" {
+            let txt = extract_text_from_upload(&bytes, &filename, &mime_type);
+            if !txt.is_empty() {
+                guideline_append.push_str(&format!("\n\n{txt}"));
+            }
+        }
+
+        let fid = Uuid::now_v7().to_string();
+        let storage_key = format!("orders/{id}/{fid}.{ext}");
+        state
+            .storage
+            .put_object(&storage_key, bytes.clone(), &mime_type)
+            .await?;
+
+        sqlx::query(
+            "INSERT INTO order_files (id, order_id, file_kind, storage_key, filename, mime_type, size_bytes, created_at) \
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+        )
+        .bind(&fid)
+        .bind(&id)
+        .bind(kind)
+        .bind(&storage_key)
+        .bind(&filename)
+        .bind(&mime_type)
+        .bind(bytes.len() as i64)
+        .bind(&now)
+        .execute(&state.pool)
+        .await?;
+        added_count += 1;
+    }
+
+    if !raw_docx_append.is_empty() || !guideline_append.is_empty() {
+        let next_docx = format!("{}{}", row.raw_docx_extracted_text, raw_docx_append);
+        let next_guide = format!("{}{}", row.guideline_text, guideline_append);
+        sqlx::query(
+            "UPDATE orders SET raw_docx_extracted_text = ?, guideline_text = ?, updated_at = ? WHERE id = ?",
+        )
+        .bind(next_docx.trim())
+        .bind(next_guide.trim())
+        .bind(&now)
+        .bind(&id)
+        .execute(&state.pool)
+        .await?;
+    }
+
+    record_order_activity(
+        &state.pool,
+        &id,
+        actor_type,
+        &actor_id,
+        &actor_label,
+        "files_added",
+        json!({ "added_count": added_count }),
+    )
+    .await?;
+
+    Ok(Json(fetch_order_detail(&state, &id).await?))
+}
+
+// ---------- Agent 1: Guideline Extractor & Quote Co-pilot ----------
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/orders/{id}/agents/extract-quote",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "Order ID")),
+    responses(
+        (status = 200, description = "Agent 1 executed and queued in Inbox Permission", body = OrderDetailDto)
+    )
+)]
+pub async fn run_extract_quote(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<String>,
+) -> Result<Json<OrderDetailDto>, AppError> {
+    principal.require_scope(ApiScope::OrdersWrite)?;
+    let row = fetch_order_row(&state, &id).await?;
+    let files: Vec<OrderFileRow> = sqlx::query_as(
+        "SELECT id, order_id, file_kind, storage_key, filename, mime_type, size_bytes, created_at \
+         FROM order_files WHERE order_id = ?",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let photo_filenames: Vec<String> = files
+        .iter()
+        .filter(|f| f.file_kind == "photo")
+        .map(|f| f.filename.clone())
+        .collect();
+    let has_raw_docx = files.iter().any(|f| f.file_kind == "raw_docx");
+    let has_guideline_file = files.iter().any(|f| f.file_kind == "guideline");
+
+    let agent1 = run_agent1_guideline_and_quote(
+        &state.config,
+        &OrderAgentInput {
+            order_code: &row.order_code,
+            client_name: &row.client_name,
+            client_wa: &row.client_wa,
+            report_type: ReportType::from_db(&row.report_type),
+            package_type: PackageType::from_db(&row.package_type),
+            deadline_at: &row.deadline_at,
+            raw_notes: &row.raw_notes,
+            guideline_text: &row.guideline_text,
+            raw_docx_extracted_text: &row.raw_docx_extracted_text,
+            photo_filenames: &photo_filenames,
+            has_raw_docx,
+            has_guideline_file,
+        },
+    )
+    .await;
+
+    let guideline_json =
+        serde_json::to_string(&agent1.guideline).unwrap_or_else(|_| "{}".to_string());
+    let quote_json = serde_json::to_string(&agent1.quote).unwrap_or_else(|_| "{}".to_string());
+    let now = Utc::now().to_rfc3339();
+    let (actor_type, actor_id, actor_label) = principal.actor_tuple();
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "UPDATE orders SET extracted_guideline_json = ?, quote_estimate_json = ?, wa_reply_draft = ?, updated_at = ? \
+         WHERE id = ?",
+    )
+    .bind(&guideline_json)
+    .bind(&quote_json)
+    .bind(&agent1.wa_reply_draft)
+    .bind(&now)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
+
+    upsert_pending_permission(
+        &mut tx,
+        PermissionGateType::OrderQuote,
+        "order",
+        &id,
+        &format!("Quote & Panduan: {} ({})", row.order_code, row.client_name),
+        &format!(
+            "Margin {}-{}-{}-{} cm • Estimasi Rp {} ({})",
+            agent1.guideline.margin_cm.top,
+            agent1.guideline.margin_cm.left,
+            agent1.guideline.margin_cm.bottom,
+            agent1.guideline.margin_cm.right,
+            agent1.quote.total_price_idr,
+            agent1.quote.urgency_level
+        ),
+        permission_payload_for_quote(
+            &row.order_code,
+            &agent1.guideline,
+            &agent1.quote,
+            &agent1.wa_reply_draft,
+        ),
+        "agent:guideline-quote",
+    )
+    .await?;
+
+    record_order_activity(
+        &mut *tx,
+        &id,
+        actor_type,
+        &actor_id,
+        &actor_label,
+        "agent1_extracted",
+        json!({ "total_price_idr": agent1.quote.total_price_idr, "used_llm": agent1.used_llm }),
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(Json(fetch_order_detail(&state, &id).await?))
+}
+
+// ---------- Agent 2 Tahap 1: Outline Generator ----------
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/orders/{id}/agents/generate-outline",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "Order ID")),
+    responses(
+        (status = 200, description = "Outline generated and held at outline_approval gate", body = OrderDetailDto)
+    )
+)]
+pub async fn run_generate_outline(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<String>,
+) -> Result<Json<OrderDetailDto>, AppError> {
+    principal.require_scope(ApiScope::OrdersWrite)?;
+    let row = fetch_order_row(&state, &id).await?;
+    let files: Vec<OrderFileRow> = sqlx::query_as(
+        "SELECT id, order_id, file_kind, storage_key, filename, mime_type, size_bytes, created_at \
+         FROM order_files WHERE order_id = ?",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let photo_filenames: Vec<String> = files
+        .iter()
+        .filter(|f| f.file_kind == "photo")
+        .map(|f| f.filename.clone())
+        .collect();
+    let has_raw_docx = files.iter().any(|f| f.file_kind == "raw_docx");
+    let has_guideline_file = files.iter().any(|f| f.file_kind == "guideline");
+
+    let guideline: ExtractedGuideline = row
+        .extracted_guideline_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .ok_or_else(|| {
+            AppError::Conflict("Jalankan Agent 1 (Extract & Quote) terlebih dahulu.".to_string())
+        })?;
+
+    let outline = run_agent2_outline(
+        &state.config,
+        &OrderAgentInput {
+            order_code: &row.order_code,
+            client_name: &row.client_name,
+            client_wa: &row.client_wa,
+            report_type: ReportType::from_db(&row.report_type),
+            package_type: PackageType::from_db(&row.package_type),
+            deadline_at: &row.deadline_at,
+            raw_notes: &row.raw_notes,
+            guideline_text: &row.guideline_text,
+            raw_docx_extracted_text: &row.raw_docx_extracted_text,
+            photo_filenames: &photo_filenames,
+            has_raw_docx,
+            has_guideline_file,
+        },
+        &guideline,
+    )
+    .await;
+
+    let outline_json = serde_json::to_string(&outline).unwrap_or_else(|_| "[]".to_string());
+    let now = Utc::now().to_rfc3339();
+    let (actor_type, actor_id, actor_label) = principal.actor_tuple();
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "UPDATE orders SET outline_json = ?, status = 'outline_approval', updated_at = ? WHERE id = ?",
+    )
+    .bind(&outline_json)
+    .bind(&now)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
+
+    upsert_pending_permission(
+        &mut tx,
+        PermissionGateType::OrderOutline,
+        "order",
+        &id,
+        &format!("Approval Outline: {} ({})", row.order_code, row.client_name),
+        &format!(
+            "{} bagian/BAB (termasuk {} Romawi) menunggu approval sebelum build .docx.",
+            outline.len(),
+            outline
+                .iter()
+                .filter(|c| c.numbering_type == "roman")
+                .count()
+        ),
+        json!({
+            "order_code": row.order_code,
+            "chapters": outline
+        }),
+        "agent:outline-builder",
+    )
+    .await?;
+
+    record_order_activity(
+        &mut *tx,
+        &id,
+        actor_type,
+        &actor_id,
+        &actor_label,
+        "outline_generated",
+        json!({ "chapter_count": outline.len(), "status": "outline_approval" }),
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(Json(fetch_order_detail(&state, &id).await?))
+}
+
+// ---------- Agent 2 Tahap 2: Grounded Draft + Programmatic .docx Builder ----------
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/orders/{id}/agents/build-docx",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "Order ID")),
+    responses(
+        (status = 200, description = "Formatted .docx built and stored", body = OrderDetailDto),
+        (status = 409, description = "Outline must be approved before building .docx")
+    )
+)]
+pub async fn run_build_docx(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<String>,
+) -> Result<Json<OrderDetailDto>, AppError> {
+    principal.require_scope(ApiScope::OrdersWrite)?;
+    let row = fetch_order_row(&state, &id).await?;
+    let status = OrderStatus::from_db(&row.status);
+
+    // Enforce Human-in-the-Loop gate: outline MUST be approved first!
+    if matches!(
+        status,
+        OrderStatus::IntakePending | OrderStatus::Quoted | OrderStatus::OutlineApproval
+    ) {
+        return Err(AppError::Conflict(
+            "Outline belum di-approve Eksekutif. Setujui gerbang 'outline_approval' di Inbox Permission sebelum generate .docx."
+                .to_string(),
+        ));
+    }
+
+    let guideline: ExtractedGuideline = row
+        .extracted_guideline_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .ok_or_else(|| AppError::Conflict("Guideline belum diekstrak".to_string()))?;
+
+    let outline: Vec<OutlineChapter> = row
+        .outline_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .ok_or_else(|| AppError::Conflict("Outline belum dibuat".to_string()))?;
+
+    let files: Vec<OrderFileRow> = sqlx::query_as(
+        "SELECT id, order_id, file_kind, storage_key, filename, mime_type, size_bytes, created_at \
+         FROM order_files WHERE order_id = ?",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+    let photo_filenames: Vec<String> = files
+        .iter()
+        .filter(|f| f.file_kind == "photo")
+        .map(|f| f.filename.clone())
+        .collect();
+
+    let report_type = ReportType::from_db(&row.report_type);
+    let draft_sections = run_agent2_draft_sections(
+        &state.config,
+        &OrderAgentInput {
+            order_code: &row.order_code,
+            client_name: &row.client_name,
+            client_wa: &row.client_wa,
+            report_type,
+            package_type: PackageType::from_db(&row.package_type),
+            deadline_at: &row.deadline_at,
+            raw_notes: &row.raw_notes,
+            guideline_text: &row.guideline_text,
+            raw_docx_extracted_text: &row.raw_docx_extracted_text,
+            photo_filenames: &photo_filenames,
+            has_raw_docx: files.iter().any(|f| f.file_kind == "raw_docx"),
+            has_guideline_file: files.iter().any(|f| f.file_kind == "guideline"),
+        },
+        &guideline,
+        &outline,
+    )
+    .await;
+
+    let title = format!("Laporan {} - {}", report_type.label(), row.order_code);
+    let docx_bytes = build_formatted_docx(
+        &title,
+        report_type,
+        &row.client_name,
+        &guideline,
+        &draft_sections,
+    )?;
+
+    let filename = format!(
+        "Laporan_{}_{}.docx",
+        report_type.label(),
+        row.order_code.replace('-', "_")
+    );
+    let storage_key = format!("orders/{id}/output/{filename}");
+    let docx_mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+    if let Some(ref old_key) = row.generated_docx_key {
+        if old_key != &storage_key {
+            let _ = state.storage.delete_object(old_key).await;
+        }
+    }
+
+    state
+        .storage
+        .put_object(&storage_key, docx_bytes.clone(), docx_mime)
+        .await?;
+
+    let draft_json = serde_json::to_string(&draft_sections).unwrap_or_else(|_| "[]".to_string());
+    let now = Utc::now().to_rfc3339();
+    let (actor_type, actor_id, actor_label) = principal.actor_tuple();
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "UPDATE orders SET draft_sections_json = ?, generated_docx_key = ?, \
+         generated_docx_filename = ?, generated_docx_size_bytes = ?, updated_at = ? WHERE id = ?",
+    )
+    .bind(&draft_json)
+    .bind(&storage_key)
+    .bind(&filename)
+    .bind(docx_bytes.len() as i64)
+    .bind(&now)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
+
+    record_order_activity(
+        &mut *tx,
+        &id,
+        actor_type,
+        &actor_id,
+        &actor_label,
+        "docx_built",
+        json!({
+            "filename": filename,
+            "size_bytes": docx_bytes.len(),
+            "sections": draft_sections.len()
+        }),
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(Json(fetch_order_detail(&state, &id).await?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/orders/{id}/docx",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "Order ID")),
+    responses(
+        (status = 200, description = "Download generated .docx file"),
+        (status = 404, description = "DOCX not generated yet")
+    )
+)]
+pub async fn download_order_docx(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<String>,
+) -> Result<Response, AppError> {
+    principal.require_scope(ApiScope::OrdersRead)?;
+    let row = fetch_order_row(&state, &id).await?;
+    let key = row
+        .generated_docx_key
+        .ok_or_else(|| AppError::NotFound("File .docx belum dibuat untuk order ini".to_string()))?;
+    let filename = row
+        .generated_docx_filename
+        .unwrap_or_else(|| format!("Laporan_{}.docx", row.order_code));
+    let bytes = state.storage.get_object(&key).await?;
+
+    let disp = format!("attachment; filename=\"{}\"", filename.replace('"', ""));
+    Ok((
+        StatusCode::OK,
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                    .to_string(),
+            ),
+            (header::CONTENT_DISPOSITION, disp),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+// ---------- Agent 3: QA Reviewer ----------
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/orders/{id}/agents/run-qa",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "Order ID")),
+    responses(
+        (status = 200, description = "QA completed and queued in Inbox Permission", body = OrderDetailDto),
+        (status = 409, description = "Build .docx before running QA")
+    )
+)]
+pub async fn run_order_qa(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<String>,
+) -> Result<Json<OrderDetailDto>, AppError> {
+    principal.require_scope(ApiScope::OrdersWrite)?;
+    let row = fetch_order_row(&state, &id).await?;
+
+    let guideline: ExtractedGuideline = row
+        .extracted_guideline_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .ok_or_else(|| AppError::Conflict("Guideline belum diekstrak".to_string()))?;
+
+    let draft_sections: Vec<DraftChapter> = row
+        .draft_sections_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok())
+        .ok_or_else(|| {
+            AppError::Conflict(
+                "Draft & file .docx belum dibuat. Jalankan Build .docx dulu.".to_string(),
+            )
+        })?;
+
+    let qa = run_agent3_qa_review(&state.config, &guideline, &draft_sections).await;
+    let qa_json = serde_json::to_string(&qa).unwrap_or_else(|_| "{}".to_string());
+    let now = Utc::now().to_rfc3339();
+    let (actor_type, actor_id, actor_label) = principal.actor_tuple();
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "UPDATE orders SET qa_report_json = ?, status = 'qa_review', updated_at = ? WHERE id = ?",
+    )
+    .bind(&qa_json)
+    .bind(&now)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
+
+    upsert_pending_permission(
+        &mut tx,
+        PermissionGateType::OrderQa,
+        "order",
+        &id,
+        &format!("QA Review: {} — Skor {}/100", row.order_code, qa.score),
+        &qa.summary,
+        json!({
+            "order_code": row.order_code,
+            "score": qa.score,
+            "passed": qa.passed,
+            "typos_count": qa.typos.len(),
+            "consistency_issues": qa.term_consistency.len(),
+            "confirmation_markers": qa.confirmation_markers.len(),
+            "checklist": qa.checklist
+        }),
+        "agent:qa-reviewer",
+    )
+    .await?;
+
+    record_order_activity(
+        &mut *tx,
+        &id,
+        actor_type,
+        &actor_id,
+        &actor_label,
+        "qa_reviewed",
+        json!({ "score": qa.score, "passed": qa.passed }),
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(Json(fetch_order_detail(&state, &id).await?))
+}
+
+// ---------- Content Flywheel Bridge: completed_acc -> Anonymized Research Idea ----------
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/orders/{id}/flywheel",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "Order ID")),
+    responses(
+        (status = 201, description = "Anonymized case study sent to Research & Ide", body = ResearchIdeaDto),
+        (status = 409, description = "Order must be completed_acc")
+    )
+)]
+pub async fn trigger_order_flywheel(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<String>,
+) -> Result<(StatusCode, Json<ResearchIdeaDto>), AppError> {
+    principal.require_scope(ApiScope::OrdersWrite)?;
+    principal.require_scope(ApiScope::ResearchWrite)?;
+
+    let row = fetch_order_row(&state, &id).await?;
+    if OrderStatus::from_db(&row.status) != OrderStatus::CompletedAcc {
+        return Err(AppError::Conflict(
+            "Tombol Flywheel hanya tersedia untuk order berstatus 'completed_acc' (Selesai ACC)."
+                .to_string(),
+        ));
+    }
+
+    if let Some(ref existing_idea_id) = row.flywheel_idea_id {
+        if let Ok(existing) = fetch_research_idea(&state, existing_idea_id).await {
+            return Ok((StatusCode::OK, Json(existing)));
+        }
+    }
+
+    let guideline: Option<ExtractedGuideline> = row
+        .extracted_guideline_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+    let qa_report: Option<QaReport> = row
+        .qa_report_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+
+    let res = run_flywheel_anonymizer(
+        &state.config,
+        &row.order_code,
+        &row.client_name,
+        &row.client_wa,
+        ReportType::from_db(&row.report_type),
+        &format!("{}\n{}", row.raw_notes, row.raw_docx_extracted_text),
+        guideline.as_ref(),
+        qa_report.as_ref(),
+    )
+    .await;
+
+    let idea_id = Uuid::now_v7().to_string();
+    let now = Utc::now().to_rfc3339();
+    let (actor_type, actor_id, actor_label) = principal.actor_tuple();
+    let outline_json =
+        serde_json::to_string(&res.outline_points).unwrap_or_else(|_| "[]".to_string());
+    let tags_json = serde_json::to_string(&res.tags).unwrap_or_else(|_| "[]".to_string());
+    let anon_json =
+        serde_json::to_string(&res.anonymization_report).unwrap_or_else(|_| "{}".to_string());
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "INSERT INTO research_ideas \
+         (id, source_type, source_order_id, idea_type, title, hook, angle, outline_points, \
+          target_category, tags, status, anonymization_report, created_by, created_at, updated_at) \
+         VALUES (?, 'order_flywheel', ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?, ?, ?)",
+    )
+    .bind(&idea_id)
+    .bind(&id)
+    .bind(res.idea_type.as_str())
+    .bind(&res.title)
+    .bind(&res.hook)
+    .bind(&res.angle)
+    .bind(&outline_json)
+    .bind(&res.target_category)
+    .bind(&tags_json)
+    .bind(&anon_json)
+    .bind("agent:flywheel-anonymizer")
+    .bind(&now)
+    .bind(&now)
+    .execute(&mut *tx)
+    .await?;
+
+    sqlx::query("UPDATE orders SET flywheel_idea_id = ?, updated_at = ? WHERE id = ?")
+        .bind(&idea_id)
+        .bind(&now)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+
+    upsert_pending_permission(
+        &mut tx,
+        PermissionGateType::ResearchIdea,
+        "research_idea",
+        &idea_id,
+        &format!("Studi Kasus Anonim: {}", res.title),
+        &format!(
+            "Ide {} dari order selesai (100% PII dibersihkan: {}).",
+            res.idea_type.as_str(),
+            res.anonymization_report.scrubbed_categories.join(", ")
+        ),
+        json!({
+            "idea_type": res.idea_type.as_str(),
+            "source_type": "order_flywheel",
+            "hook": res.hook,
+            "angle": res.angle,
+            "outline_points": res.outline_points,
+            "anonymization_report": res.anonymization_report
+        }),
+        "agent:flywheel-anonymizer",
+    )
+    .await?;
+
+    record_order_activity(
+        &mut *tx,
+        &id,
+        actor_type,
+        &actor_id,
+        &actor_label,
+        "flywheel_sent",
+        json!({
+            "research_idea_id": idea_id,
+            "idea_type": res.idea_type.as_str(),
+            "pii_verified_clean": res.anonymization_report.pii_verified_clean
+        }),
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(fetch_research_idea(&state, &idea_id).await?),
+    ))
+}

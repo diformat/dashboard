@@ -19,9 +19,11 @@ use crate::{
     models::{
         ActivityDto, ApiScope, AspectRatio, CarouselDetailDto, CarouselDto, CarouselListResponse,
         CarouselStatus, ClaimNextRequest, ClaimRequest, CreateCarouselJson, ListCarouselsQuery,
-        ReorderSlidesRequest, ReportFailedRequest, ReportPublishedRequest, SlideDto, StatsResponse,
-        StatusCounts, UpdateCarouselRequest, UpdateSlideRequest,
+        PermissionGateType, PermissionStatus, ReorderSlidesRequest, ReportFailedRequest,
+        ReportPublishedRequest, SlideDto, StatsResponse, StatusCounts, UpdateCarouselRequest,
+        UpdateSlideRequest,
     },
+    routes::permissions::{auto_resolve_pending_permissions, upsert_pending_permission},
     AppState,
 };
 
@@ -138,6 +140,13 @@ fn activity_row_to_dto(row: ActivityRow) -> ActivityDto {
         details: serde_json::from_str(&row.details).unwrap_or_else(|_| json!({})),
         created_at: row.created_at,
     }
+}
+
+pub async fn fetch_carousel_detail_pub(
+    state: &AppState,
+    id: &str,
+) -> Result<CarouselDetailDto, AppError> {
+    fetch_carousel_detail(state, id).await
 }
 
 async fn fetch_carousel_detail(state: &AppState, id: &str) -> Result<CarouselDetailDto, AppError> {
@@ -672,6 +681,20 @@ pub async fn create_carousel(
     )
     .await?;
 
+    if status == CarouselStatus::InReview {
+        upsert_pending_permission(
+            &mut tx,
+            PermissionGateType::CarouselPublish,
+            "carousel",
+            &carousel_id,
+            &format!("Review Carousel IG: {title}"),
+            &format!("{slide_count} slide menunggu approval untuk masuk Ready Queue."),
+            json!({ "status": "in_review", "slide_count": slide_count, "caption": payload.caption }),
+            &actor_label,
+        )
+        .await?;
+    }
+
     tx.commit().await?;
 
     let detail = fetch_carousel_detail(&state, &carousel_id).await?;
@@ -980,6 +1003,42 @@ pub async fn update_carousel(
             json!({ "from": old_status, "to": new_status }),
         )
         .await?;
+
+        if new_status == "in_review" {
+            upsert_pending_permission(
+                &mut tx,
+                PermissionGateType::CarouselPublish,
+                "carousel",
+                &id,
+                &format!("Review Carousel IG: {title}"),
+                "Carousel masuk review dan menunggu approval sebelum tayang.",
+                json!({ "status": "in_review", "caption": caption }),
+                &actor_label,
+            )
+            .await?;
+        } else if old_status == "in_review" && new_status == "ready" {
+            auto_resolve_pending_permissions(
+                &mut *tx,
+                "carousel",
+                &id,
+                PermissionGateType::CarouselPublish,
+                PermissionStatus::Approved,
+                &actor_label,
+                Some("Approved directly from Carousel Workbench"),
+            )
+            .await?;
+        } else if old_status == "in_review" && new_status == "draft" {
+            auto_resolve_pending_permissions(
+                &mut *tx,
+                "carousel",
+                &id,
+                PermissionGateType::CarouselPublish,
+                PermissionStatus::Rejected,
+                &actor_label,
+                Some("Returned to draft"),
+            )
+            .await?;
+        }
     } else {
         record_activity(
             &mut *tx,

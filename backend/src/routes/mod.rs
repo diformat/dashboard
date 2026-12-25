@@ -13,6 +13,9 @@ pub mod api_keys;
 pub mod auth;
 pub mod carousels;
 pub mod openapi;
+pub mod orders;
+pub mod permissions;
+pub mod research;
 
 #[utoipa::path(
     get,
@@ -45,6 +48,9 @@ async fn serve_local_media(
         Some("png") => "image/png",
         Some("jpg") | Some("jpeg") => "image/jpeg",
         Some("webp") => "image/webp",
+        Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        Some("pdf") => "application/pdf",
+        Some("txt") | Some("md") => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     };
 
@@ -79,7 +85,10 @@ pub fn build_router(state: AppState) -> Router {
                 Method::OPTIONS,
             ])
             .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
-            .expose_headers([axum::http::HeaderName::from_static("x-idempotent-replay")])
+            .expose_headers([
+                axum::http::HeaderName::from_static("x-idempotent-replay"),
+                header::CONTENT_DISPOSITION,
+            ])
     } else {
         CorsLayer::new()
             .allow_origin(allowed_origins)
@@ -92,7 +101,10 @@ pub fn build_router(state: AppState) -> Router {
                 Method::OPTIONS,
             ])
             .allow_headers([header::AUTHORIZATION, header::CONTENT_TYPE, header::ACCEPT])
-            .expose_headers([axum::http::HeaderName::from_static("x-idempotent-replay")])
+            .expose_headers([
+                axum::http::HeaderName::from_static("x-idempotent-replay"),
+                header::CONTENT_DISPOSITION,
+            ])
     };
 
     let max_body = state.config.max_body_bytes;
@@ -101,6 +113,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/openapi.json", get(openapi::openapi_json))
         .route("/docs", get(openapi::scalar_docs))
+        // Auth & API Keys
         .route("/api/v1/auth/login", post(auth::login))
         .route("/api/v1/auth/me", get(auth::me))
         .route("/api/v1/auth/change-password", post(auth::change_password))
@@ -109,6 +122,7 @@ pub fn build_router(state: AppState) -> Router {
             get(api_keys::list_api_keys).post(api_keys::create_api_key),
         )
         .route("/api/v1/api-keys/{id}", delete(api_keys::revoke_api_key))
+        // Carousels
         .route("/api/v1/stats", get(carousels::get_stats))
         .route(
             "/api/v1/carousels",
@@ -152,6 +166,65 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/carousels/{id}/unlock",
             post(carousels::unlock_carousel),
+        )
+        // Public Client Intake
+        .route("/api/v1/public/orders", post(orders::public_create_order))
+        .route(
+            "/api/v1/public/orders/{order_code}",
+            get(orders::public_order_status),
+        )
+        // Orders & Document Production
+        .route("/api/v1/orders/stats", get(orders::get_order_stats))
+        .route(
+            "/api/v1/orders",
+            get(orders::list_orders).post(orders::create_order),
+        )
+        .route(
+            "/api/v1/orders/{id}",
+            get(orders::get_order)
+                .patch(orders::update_order)
+                .delete(orders::delete_order),
+        )
+        .route("/api/v1/orders/{id}/files", post(orders::add_order_files))
+        .route(
+            "/api/v1/orders/{id}/agents/extract-quote",
+            post(orders::run_extract_quote),
+        )
+        .route(
+            "/api/v1/orders/{id}/agents/generate-outline",
+            post(orders::run_generate_outline),
+        )
+        .route(
+            "/api/v1/orders/{id}/agents/build-docx",
+            post(orders::run_build_docx),
+        )
+        .route("/api/v1/orders/{id}/docx", get(orders::download_order_docx))
+        .route(
+            "/api/v1/orders/{id}/agents/run-qa",
+            post(orders::run_order_qa),
+        )
+        .route(
+            "/api/v1/orders/{id}/flywheel",
+            post(orders::trigger_order_flywheel),
+        )
+        // Research & Ide
+        .route(
+            "/api/v1/research",
+            get(research::list_research_ideas).post(research::create_research_idea),
+        )
+        .route(
+            "/api/v1/research/{id}",
+            patch(research::update_research_idea).delete(research::delete_research_idea),
+        )
+        .route(
+            "/api/v1/research/{id}/promote",
+            post(research::promote_research_idea),
+        )
+        // Unified Inbox Permission
+        .route("/api/v1/permissions", get(permissions::list_permissions))
+        .route(
+            "/api/v1/permissions/{id}/decide",
+            post(permissions::decide_permission),
         );
 
     if matches!(state.storage, StorageClient::Local(_)) {

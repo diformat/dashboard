@@ -33,6 +33,10 @@ pub struct Config {
     pub max_slides_per_carousel: usize,
     pub max_body_bytes: usize,
     pub claim_lease_seconds: i64,
+    pub llm_base_url: Option<String>,
+    pub llm_api_key: Option<String>,
+    pub llm_model: String,
+    pub public_intake_rate_limit_per_hour: usize,
 }
 
 impl Config {
@@ -169,6 +173,27 @@ impl Config {
             .parse::<i64>()
             .map_err(|e| format!("Invalid CLAIM_LEASE_SECONDS: {e}"))?;
 
+        let llm_base_url = env::var("LLM_BASE_URL")
+            .ok()
+            .map(|v| v.trim().trim_end_matches('/').to_string())
+            .filter(|v| !v.is_empty());
+
+        let llm_api_key = env::var("LLM_API_KEY")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty());
+
+        let llm_model = env::var("LLM_MODEL")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+            .unwrap_or_else(|| "gpt-4o-mini".to_string());
+
+        let public_intake_rate_limit_per_hour = env::var("PUBLIC_INTAKE_RATE_LIMIT_PER_HOUR")
+            .unwrap_or_else(|_| "20".to_string())
+            .parse::<usize>()
+            .map_err(|e| format!("Invalid PUBLIC_INTAKE_RATE_LIMIT_PER_HOUR: {e}"))?;
+
         Ok(Self {
             host,
             port,
@@ -186,6 +211,10 @@ impl Config {
             max_slides_per_carousel,
             max_body_bytes,
             claim_lease_seconds,
+            llm_base_url,
+            llm_api_key,
+            llm_model,
+            public_intake_rate_limit_per_hour,
         })
     }
 }

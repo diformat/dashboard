@@ -42,6 +42,13 @@ impl StorageClient {
         }
     }
 
+    pub async fn get_object(&self, key: &str) -> Result<Vec<u8>, AppError> {
+        match self {
+            StorageClient::Local(s) => s.read_object(key).await,
+            StorageClient::R2(s) => s.get_object(key).await,
+        }
+    }
+
     pub async fn delete_object(&self, key: &str) -> Result<(), AppError> {
         match self {
             StorageClient::Local(s) => s.delete_object(key).await,
@@ -250,6 +257,59 @@ impl R2Storage {
         }
 
         Ok(())
+    }
+
+    pub async fn get_object(&self, key: &str) -> Result<Vec<u8>, AppError> {
+        let now = Utc::now();
+        let canonical_uri = self.canonical_uri(key);
+        let url = self.object_url(&canonical_uri);
+        let payload_hash = sha256_hex(b"");
+
+        let headers_to_sign = vec![
+            ("host", self.host.as_str()),
+            ("x-amz-content-sha256", payload_hash.as_str()),
+        ];
+
+        let (amz_date, authorization) = sign_sigv4(
+            "GET",
+            &canonical_uri,
+            "",
+            &headers_to_sign,
+            &payload_hash,
+            &self.config.access_key_id,
+            &self.config.secret_access_key,
+            &self.config.region,
+            "s3",
+            now,
+        );
+
+        let resp = self
+            .client
+            .request(Method::GET, &url)
+            .header(header::HOST, &self.host)
+            .header("x-amz-content-sha256", &payload_hash)
+            .header("x-amz-date", &amz_date)
+            .header(header::AUTHORIZATION, &authorization)
+            .send()
+            .await
+            .map_err(|e| AppError::Internal(format!("R2 GET request failed: {e}")))?;
+
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Err(AppError::NotFound("Storage object not found".to_string()));
+        }
+
+        if !resp.status().is_success() {
+            let status = resp.status();
+            let text = resp.text().await.unwrap_or_default();
+            return Err(AppError::Internal(format!(
+                "R2 GET failed with HTTP {status}: {text}"
+            )));
+        }
+
+        resp.bytes()
+            .await
+            .map(|b| b.to_vec())
+            .map_err(|e| AppError::Internal(format!("Failed reading R2 GET body: {e}")))
     }
 
     pub async fn delete_object(&self, key: &str) -> Result<(), AppError> {

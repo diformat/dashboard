@@ -92,6 +92,14 @@ pub enum ApiScope {
     CarouselsWrite,
     #[serde(rename = "carousels:publish")]
     CarouselsPublish,
+    #[serde(rename = "orders:read")]
+    OrdersRead,
+    #[serde(rename = "orders:write")]
+    OrdersWrite,
+    #[serde(rename = "research:read")]
+    ResearchRead,
+    #[serde(rename = "research:write")]
+    ResearchWrite,
 }
 
 impl ApiScope {
@@ -100,6 +108,10 @@ impl ApiScope {
             ApiScope::CarouselsRead => "carousels:read",
             ApiScope::CarouselsWrite => "carousels:write",
             ApiScope::CarouselsPublish => "carousels:publish",
+            ApiScope::OrdersRead => "orders:read",
+            ApiScope::OrdersWrite => "orders:write",
+            ApiScope::ResearchRead => "research:read",
+            ApiScope::ResearchWrite => "research:write",
         }
     }
 
@@ -108,6 +120,10 @@ impl ApiScope {
             "carousels:read" => Some(ApiScope::CarouselsRead),
             "carousels:write" => Some(ApiScope::CarouselsWrite),
             "carousels:publish" => Some(ApiScope::CarouselsPublish),
+            "orders:read" => Some(ApiScope::OrdersRead),
+            "orders:write" => Some(ApiScope::OrdersWrite),
+            "research:read" => Some(ApiScope::ResearchRead),
+            "research:write" => Some(ApiScope::ResearchWrite),
             _ => None,
         }
     }
@@ -355,4 +371,624 @@ pub fn build_media_url(public_base_url: &str, storage_key: &str) -> String {
         public_base_url.trim_end_matches('/'),
         storage_key.trim_start_matches('/')
     )
+}
+
+// ============================================================
+// Orders & Document Production, Research & Ide, Inbox Permission
+// ============================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ReportType {
+    Pkl,
+    Kkn,
+    Lpj,
+    Lainnya,
+}
+
+impl ReportType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ReportType::Pkl => "pkl",
+            ReportType::Kkn => "kkn",
+            ReportType::Lpj => "lpj",
+            ReportType::Lainnya => "lainnya",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            ReportType::Pkl => "PKL",
+            ReportType::Kkn => "KKN",
+            ReportType::Lpj => "LPJ",
+            ReportType::Lainnya => "Lainnya",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "kkn" => ReportType::Kkn,
+            "lpj" => ReportType::Lpj,
+            "lainnya" => ReportType::Lainnya,
+            _ => ReportType::Pkl,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "pkl" => Some(ReportType::Pkl),
+            "kkn" => Some(ReportType::Kkn),
+            "lpj" => Some(ReportType::Lpj),
+            "lainnya" => Some(ReportType::Lainnya),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PackageType {
+    PaketRapi,
+    PaketLengkap,
+}
+
+impl PackageType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PackageType::PaketRapi => "paket_rapi",
+            PackageType::PaketLengkap => "paket_lengkap",
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            PackageType::PaketRapi => "Paket Rapi",
+            PackageType::PaketLengkap => "Paket Lengkap",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "paket_lengkap" => PackageType::PaketLengkap,
+            _ => PackageType::PaketRapi,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().replace([' ', '-'], "_").as_str() {
+            "paket_rapi" | "rapi" => Some(PackageType::PaketRapi),
+            "paket_lengkap" | "lengkap" => Some(PackageType::PaketLengkap),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OrderStatus {
+    IntakePending,
+    Quoted,
+    OutlineApproval,
+    Drafting,
+    QaReview,
+    ReadyToSend,
+    CompletedAcc,
+}
+
+impl OrderStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            OrderStatus::IntakePending => "intake_pending",
+            OrderStatus::Quoted => "quoted",
+            OrderStatus::OutlineApproval => "outline_approval",
+            OrderStatus::Drafting => "drafting",
+            OrderStatus::QaReview => "qa_review",
+            OrderStatus::ReadyToSend => "ready_to_send",
+            OrderStatus::CompletedAcc => "completed_acc",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "quoted" => OrderStatus::Quoted,
+            "outline_approval" => OrderStatus::OutlineApproval,
+            "drafting" => OrderStatus::Drafting,
+            "qa_review" => OrderStatus::QaReview,
+            "ready_to_send" => OrderStatus::ReadyToSend,
+            "completed_acc" => OrderStatus::CompletedAcc,
+            _ => OrderStatus::IntakePending,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "intake_pending" => Some(OrderStatus::IntakePending),
+            "quoted" => Some(OrderStatus::Quoted),
+            "outline_approval" => Some(OrderStatus::OutlineApproval),
+            "drafting" => Some(OrderStatus::Drafting),
+            "qa_review" => Some(OrderStatus::QaReview),
+            "ready_to_send" => Some(OrderStatus::ReadyToSend),
+            "completed_acc" => Some(OrderStatus::CompletedAcc),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MarginCm {
+    pub top: f64,
+    pub left: f64,
+    pub bottom: f64,
+    pub right: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ExtractedGuideline {
+    pub margin_cm: MarginCm,
+    pub paper_size: String,
+    pub font_family: String,
+    pub font_size: f64,
+    pub line_spacing: f64,
+    pub roman_sections: Vec<String>,
+    pub arabic_start_chapter: String,
+    pub required_chapters: Vec<String>,
+    pub missing_materials: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct QuoteBreakdownItem {
+    pub label: String,
+    pub amount_idr: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct QuoteEstimate {
+    pub base_price_idr: i64,
+    pub estimated_pages: i64,
+    pub urgency_level: String,
+    pub urgency_multiplier: f64,
+    pub urgency_fee_idr: i64,
+    pub complexity_fee_idr: i64,
+    pub total_price_idr: i64,
+    pub breakdown: Vec<QuoteBreakdownItem>,
+    pub rationale: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OutlineSubsection {
+    pub title: String,
+    pub bullet_points: Vec<String>,
+    pub needs_confirmation_items: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OutlineChapter {
+    pub number: usize,
+    pub title: String,
+    pub numbering_type: String,
+    pub subsections: Vec<OutlineSubsection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DraftSubsection {
+    pub title: String,
+    pub paragraphs: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct DraftChapter {
+    pub number: usize,
+    pub title: String,
+    pub numbering_type: String,
+    pub subsections: Vec<DraftSubsection>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct QaIssue {
+    pub location: String,
+    pub issue: String,
+    pub suggestion: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct QaChapterCheck {
+    pub required_chapter: String,
+    pub present: bool,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct QaChecklistItem {
+    pub label: String,
+    pub passed: bool,
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct QaReport {
+    pub score: i64,
+    pub passed: bool,
+    pub typos: Vec<QaIssue>,
+    pub term_consistency: Vec<QaIssue>,
+    pub chapter_completeness: Vec<QaChapterCheck>,
+    pub confirmation_markers: Vec<QaIssue>,
+    pub checklist: Vec<QaChecklistItem>,
+    pub summary: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct OrderFileDto {
+    pub id: String,
+    pub order_id: String,
+    pub file_kind: String,
+    pub storage_key: String,
+    pub url: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct OrderActivityDto {
+    pub id: String,
+    pub order_id: String,
+    pub actor_type: String,
+    pub actor_id: String,
+    pub actor_label: String,
+    pub action: String,
+    pub details: serde_json::Value,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct OrderDto {
+    pub id: String,
+    pub order_code: String,
+    pub client_name: String,
+    pub client_wa: String,
+    pub report_type: ReportType,
+    pub package_type: PackageType,
+    pub deadline_at: String,
+    pub status: OrderStatus,
+    pub raw_notes: String,
+    pub guideline_text: String,
+    pub raw_docx_extracted_text: String,
+    pub extracted_guideline: Option<ExtractedGuideline>,
+    pub quote_estimate: Option<QuoteEstimate>,
+    pub wa_reply_draft: Option<String>,
+    pub outline: Option<Vec<OutlineChapter>>,
+    pub draft_sections: Option<Vec<DraftChapter>>,
+    pub generated_docx_filename: Option<String>,
+    pub generated_docx_size_bytes: Option<i64>,
+    pub qa_report: Option<QaReport>,
+    pub flywheel_idea_id: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+    pub files: Vec<OrderFileDto>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct OrderDetailDto {
+    #[serde(flatten)]
+    pub order: OrderDto,
+    pub activities: Vec<OrderActivityDto>,
+    pub pending_permissions: Vec<PermissionRequestDto>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct OrderListResponse {
+    pub items: Vec<OrderDto>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct OrderStatusCounts {
+    pub intake_pending: i64,
+    pub quoted: i64,
+    pub outline_approval: i64,
+    pub drafting: i64,
+    pub qa_review: i64,
+    pub ready_to_send: i64,
+    pub completed_acc: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct OrderStatsResponse {
+    pub total_orders: i64,
+    pub due_soon_count: i64,
+    pub completed_revenue_idr: i64,
+    pub by_status: OrderStatusCounts,
+}
+
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+pub struct ListOrdersQuery {
+    pub status: Option<String>,
+    pub report_type: Option<String>,
+    pub q: Option<String>,
+    pub sort: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct UpdateOrderRequest {
+    pub client_name: Option<String>,
+    pub client_wa: Option<String>,
+    pub report_type: Option<ReportType>,
+    pub package_type: Option<PackageType>,
+    pub deadline_at: Option<String>,
+    pub status: Option<OrderStatus>,
+    pub raw_notes: Option<String>,
+    pub guideline_text: Option<String>,
+    pub extracted_guideline: Option<ExtractedGuideline>,
+    pub quote_estimate: Option<QuoteEstimate>,
+    pub wa_reply_draft: Option<String>,
+    pub outline: Option<Vec<OutlineChapter>>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PublicOrderCreateResponse {
+    pub order_code: String,
+    pub status: OrderStatus,
+    pub report_type: ReportType,
+    pub package_type: PackageType,
+    pub deadline_at: String,
+    pub estimated_total_idr: Option<i64>,
+    pub urgency_level: Option<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PublicOrderStatusResponse {
+    pub order_code: String,
+    pub status: OrderStatus,
+    pub report_type: ReportType,
+    pub package_type: PackageType,
+    pub deadline_at: String,
+    pub estimated_total_idr: Option<i64>,
+    pub has_docx: bool,
+    pub updated_at: String,
+}
+
+// ---------- Research & Ide ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IdeaType {
+    BeforeAfter,
+    Tutorial,
+}
+
+impl IdeaType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            IdeaType::BeforeAfter => "before_after",
+            IdeaType::Tutorial => "tutorial",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "tutorial" => IdeaType::Tutorial,
+            _ => IdeaType::BeforeAfter,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "before_after" | "before-after" => Some(IdeaType::BeforeAfter),
+            "tutorial" => Some(IdeaType::Tutorial),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum IdeaStatus {
+    Pending,
+    Approved,
+    Rejected,
+    Promoted,
+}
+
+impl IdeaStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            IdeaStatus::Pending => "pending",
+            IdeaStatus::Approved => "approved",
+            IdeaStatus::Rejected => "rejected",
+            IdeaStatus::Promoted => "promoted",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "approved" => IdeaStatus::Approved,
+            "rejected" => IdeaStatus::Rejected,
+            "promoted" => IdeaStatus::Promoted,
+            _ => IdeaStatus::Pending,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "pending" => Some(IdeaStatus::Pending),
+            "approved" => Some(IdeaStatus::Approved),
+            "rejected" => Some(IdeaStatus::Rejected),
+            "promoted" => Some(IdeaStatus::Promoted),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct AnonymizationReport {
+    pub scrubbed_categories: Vec<String>,
+    pub replacements_count: usize,
+    pub pii_verified_clean: bool,
+    pub notes: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ResearchIdeaDto {
+    pub id: String,
+    pub source_type: String,
+    pub source_order_id: Option<String>,
+    pub idea_type: IdeaType,
+    pub title: String,
+    pub hook: String,
+    pub angle: String,
+    pub outline_points: Vec<String>,
+    pub target_category: Option<String>,
+    pub tags: Vec<String>,
+    pub status: IdeaStatus,
+    pub promoted_carousel_id: Option<String>,
+    pub anonymization_report: Option<AnonymizationReport>,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ResearchListResponse {
+    pub items: Vec<ResearchIdeaDto>,
+    pub total: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+pub struct ListResearchQuery {
+    pub status: Option<String>,
+    pub idea_type: Option<String>,
+    pub q: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct CreateResearchIdeaRequest {
+    pub idea_type: IdeaType,
+    pub title: String,
+    #[serde(default)]
+    pub hook: String,
+    #[serde(default)]
+    pub angle: String,
+    #[serde(default)]
+    pub outline_points: Vec<String>,
+    pub target_category: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub source_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct UpdateResearchIdeaRequest {
+    pub idea_type: Option<IdeaType>,
+    pub title: Option<String>,
+    pub hook: Option<String>,
+    pub angle: Option<String>,
+    pub outline_points: Option<Vec<String>>,
+    pub target_category: Option<Option<String>>,
+    pub tags: Option<Vec<String>>,
+    pub status: Option<IdeaStatus>,
+}
+
+// ---------- Inbox Permission ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionGateType {
+    OrderQuote,
+    OrderOutline,
+    OrderQa,
+    ResearchIdea,
+    CarouselPublish,
+}
+
+impl PermissionGateType {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PermissionGateType::OrderQuote => "order_quote",
+            PermissionGateType::OrderOutline => "order_outline",
+            PermissionGateType::OrderQa => "order_qa",
+            PermissionGateType::ResearchIdea => "research_idea",
+            PermissionGateType::CarouselPublish => "carousel_publish",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "order_outline" => PermissionGateType::OrderOutline,
+            "order_qa" => PermissionGateType::OrderQa,
+            "research_idea" => PermissionGateType::ResearchIdea,
+            "carousel_publish" => PermissionGateType::CarouselPublish,
+            _ => PermissionGateType::OrderQuote,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum PermissionStatus {
+    Pending,
+    Approved,
+    Rejected,
+}
+
+impl PermissionStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            PermissionStatus::Pending => "pending",
+            PermissionStatus::Approved => "approved",
+            PermissionStatus::Rejected => "rejected",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "approved" => PermissionStatus::Approved,
+            "rejected" => PermissionStatus::Rejected,
+            _ => PermissionStatus::Pending,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PermissionRequestDto {
+    pub id: String,
+    pub gate_type: PermissionGateType,
+    pub entity_type: String,
+    pub entity_id: String,
+    pub title: String,
+    pub summary: String,
+    pub payload: serde_json::Value,
+    pub status: PermissionStatus,
+    pub decision_note: Option<String>,
+    pub decided_by: Option<String>,
+    pub decided_at: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PermissionListResponse {
+    pub items: Vec<PermissionRequestDto>,
+    pub pending_count: i64,
+    pub total: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+pub struct ListPermissionsQuery {
+    pub status: Option<String>,
+    pub gate_type: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct DecidePermissionRequest {
+    /// `"approve"` or `"reject"`
+    pub decision: String,
+    pub note: Option<String>,
 }

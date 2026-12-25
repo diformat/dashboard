@@ -79,6 +79,7 @@ async fn main() {
         pool,
         storage,
         config,
+        intake_rate_limiter: Default::default(),
     });
 
     let listener = tokio::net::TcpListener::bind(addr)

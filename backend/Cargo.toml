@@ -1,8 +1,8 @@
 [package]
 name = "diformat-dashboard"
-version = "0.1.0"
+version = "0.3.0"
 edition = "2021"
-description = "Backend API for diformat.id Instagram carousel dashboard & agent automation"
+description = "Backend API for diformat.id operations, document production, and Instagram carousel dashboard"
 
 [dependencies]
 axum = { version = "0.8", features = ["multipart", "macros"] }
@@ -27,6 +27,9 @@ dotenvy = "0.15"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
+quick-xml = "0.37"
+flate2 = "1"
 
 [dev-dependencies]
 http-body-util = "0.1"

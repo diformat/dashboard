@@ -99,7 +99,7 @@
 				Laporan &amp; izin dari <span class="stabilo-mark">tim kamu.</span>
 			</h1>
 			<p class="text-sm max-w-2xl" style="color: var(--ink-muted);">
-				Semua permintaan ACC dari Workers, Researcher, dan Designer terkumpul di sini. Cukup cek ringkasannya lalu klik ACC atau Minta Revisi.
+				Semua permintaan ACC dari Workers, Researcher, Designer, dan Marketing terkumpul di sini. Cukup cek ringkasannya lalu klik ACC atau Minta Revisi.
 			</p>
 		</div>
 		<button type="button" onclick={() => loadItems()} class="btn-ghost shrink-0">
@@ -137,6 +137,7 @@
 			<option value="order_qa">Workers — Laporan QA</option>
 			<option value="research_idea">Researcher — Ide Konten</option>
 			<option value="carousel_publish">Designer — Review Carousel</option>
+			<option value="marketing_weekly_report">Marketing — Laporan Mingguan</option>
 		</select>
 	</div>
 

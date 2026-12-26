@@ -16,7 +16,9 @@ export type ApiScope =
 	| 'orders:read'
 	| 'orders:write'
 	| 'research:read'
-	| 'research:write';
+	| 'research:write'
+	| 'marketing:read'
+	| 'marketing:write';
 
 export interface Slide {
 	id: string;
@@ -430,7 +432,8 @@ export type PermissionGateType =
 	| 'order_outline'
 	| 'order_qa'
 	| 'research_idea'
-	| 'carousel_publish';
+	| 'carousel_publish'
+	| 'marketing_weekly_report';
 
 export type PermissionStatus = 'pending' | 'approved' | 'rejected';
 
@@ -454,4 +457,241 @@ export interface PermissionListResponse {
 	items: PermissionRequest[];
 	pending_count: number;
 	total: number;
+}
+
+// ---------- Instagram API with Unified Login (Meta 2026) ----------
+
+export interface InstagramConfigSummary {
+	configured: boolean;
+	missing_env_vars: string[];
+	graph_version: string;
+	graph_host: string;
+	login_type: string;
+	has_app_id: boolean;
+	has_app_secret: boolean;
+	has_config_id: boolean;
+	has_webhook_verify_token: boolean;
+	oauth_redirect_uri: string | null;
+	configured_permissions: string[];
+	allow_insecure_media_urls: boolean;
+	frontend_base_url: string | null;
+}
+
+export interface InstagramQuota {
+	quota_usage: number;
+	quota_total: number | null;
+	quota_duration_seconds: number | null;
+	remaining: number | null;
+	checked_at: string;
+}
+
+export interface InstagramConnection {
+	id: string;
+	ig_account_id: string;
+	username: string | null;
+	name: string | null;
+	profile_picture_url: string | null;
+	followers_count: number | null;
+	media_count: number | null;
+	login_mode: string;
+	token_type: string;
+	token_expires_at: string | null;
+	client_business_id: string | null;
+	system_user_id: string | null;
+	config_id: string | null;
+	granted_scopes: string[];
+	permissions_source: string;
+	status: string;
+	is_active: boolean;
+	webhook_subscribed: boolean;
+	webhook_fields: string[];
+	webhook_checked_at: string | null;
+	last_error: string | null;
+	last_verified_at: string | null;
+	connected_by: string;
+	connected_at: string;
+	updated_at: string;
+}
+
+export interface InstagramWebhookEvent {
+	id: string;
+	object_type: string;
+	ig_account_id: string | null;
+	field: string | null;
+	summary: string;
+	received_at: string;
+}
+
+export interface InstagramStatusResponse {
+	config: InstagramConfigSummary;
+	connections: InstagramConnection[];
+	active_connection_id: string | null;
+	quota: InstagramQuota | null;
+	quota_error: string | null;
+	recent_webhook_events: InstagramWebhookEvent[];
+}
+
+export interface StartInstagramOAuthResponse {
+	authorization_url: string;
+	state: string;
+	expires_at: string;
+}
+
+export interface ManualConnectInstagramResponse {
+	discovered_count: number;
+	connections: InstagramConnection[];
+	active_connection_id: string | null;
+}
+
+export interface InstagramPreflightSlideIssue {
+	slide_id: string;
+	position: number;
+	filename: string;
+	mime_type: string;
+	url: string;
+	issues: string[];
+}
+
+export interface InstagramPreflightResponse {
+	ready_to_publish: boolean;
+	has_active_connection: boolean;
+	active_account_id: string | null;
+	active_username: string | null;
+	connection_status: string | null;
+	caption_length: number;
+	max_caption_length: number;
+	slide_count: number;
+	max_slides: number;
+	is_single_image: boolean;
+	non_jpeg_slide_ids: string[];
+	blocking_issues: string[];
+	warnings: string[];
+	slide_issues: InstagramPreflightSlideIssue[];
+}
+
+// ---------- Divisi Marketing — Weekly Reports & LLM Analytics ----------
+
+export type MarketingReportStatus = 'submitted' | 'acknowledged' | 'revision_requested';
+
+export interface MarketingCategoryMetric {
+	category: string;
+	count: number;
+}
+
+export interface MarketingDailyPoint {
+	date: string;
+	label: string;
+	posts_published: number;
+	orders_received: number;
+	interactions: number;
+}
+
+export interface MarketingMetricsSnapshot {
+	posts_published: number;
+	posts_created: number;
+	carousels_ready: number;
+	carousels_in_review: number;
+	carousels_failed: number;
+	research_ideas_created: number;
+	orders_incoming: number;
+	orders_completed: number;
+	orders_revenue_idr: number;
+	followers_total: number | null;
+	followers_delta: number | null;
+	reach: number | null;
+	impressions: number | null;
+	profile_visits: number | null;
+	likes: number;
+	comments: number;
+	saves: number;
+	shares: number;
+	dm_inquiries: number;
+	engagement_rate_pct: number;
+	top_post_title: string | null;
+	top_post_permalink: string | null;
+	category_breakdown: MarketingCategoryMetric[];
+	daily_trend: MarketingDailyPoint[];
+}
+
+export interface MarketingAnalysisPoint {
+	area: string;
+	finding: string;
+	impact: 'positive' | 'neutral' | 'warning' | string;
+	metric_highlight: string | null;
+}
+
+export interface MarketingContentHighlight {
+	title: string;
+	format: string;
+	metric_label: string;
+	insight: string;
+	permalink: string | null;
+}
+
+export interface MarketingManualMetricsInput {
+	followers_total?: number;
+	followers_delta?: number;
+	reach?: number;
+	impressions?: number;
+	profile_visits?: number;
+	likes?: number;
+	comments?: number;
+	saves?: number;
+	shares?: number;
+	dm_inquiries?: number;
+	extra_notes?: string;
+}
+
+export interface MarketingWeeklyReport {
+	id: string;
+	week_label: string;
+	period_start: string;
+	period_end: string;
+	channel: string;
+	title: string;
+	executive_summary: string;
+	short_note: string;
+	metrics: MarketingMetricsSnapshot;
+	analysis_points: MarketingAnalysisPoint[];
+	action_items: string[];
+	top_content: MarketingContentHighlight[];
+	data_source: string;
+	llm_used: boolean;
+	llm_model: string | null;
+	custom_focus: string | null;
+	status: MarketingReportStatus;
+	executive_note: string | null;
+	acknowledged_by: string | null;
+	acknowledged_at: string | null;
+	created_by: string;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface MarketingReportListResponse {
+	items: MarketingWeeklyReport[];
+	total: number;
+}
+
+export interface MarketingScheduleStatus {
+	enabled: boolean;
+	weekday: string;
+	hour_utc: number;
+	wib_label: string;
+	current_week_label: string;
+	has_current_week_report: boolean;
+}
+
+export interface MarketingOverviewResponse {
+	llm_configured: boolean;
+	llm_model: string;
+	instagram_connected: boolean;
+	instagram_username: string | null;
+	live_period_start: string;
+	live_period_end: string;
+	live_metrics: MarketingMetricsSnapshot;
+	schedule: MarketingScheduleStatus;
+	total_reports: number;
+	unacknowledged_count: number;
+	latest_report: MarketingWeeklyReport | null;
 }

@@ -82,6 +82,8 @@ impl Principal {
                 ApiScope::OrdersWrite.as_str().to_string(),
                 ApiScope::ResearchRead.as_str().to_string(),
                 ApiScope::ResearchWrite.as_str().to_string(),
+                ApiScope::MarketingRead.as_str().to_string(),
+                ApiScope::MarketingWrite.as_str().to_string(),
             ],
             Principal::ApiKey { scopes, .. } => {
                 scopes.iter().map(|s| s.as_str().to_string()).collect()

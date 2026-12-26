@@ -1,6 +1,6 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
-	import { api, getApiBaseUrl } from '#lib/api.ts';
+	import { api, getDisplayApiBaseUrl } from '#lib/api.ts';
 	import { copyToClipboard, formatRelativeTime, formatShortDate } from '#lib/format.ts';
 	import type { ApiKey, ApiScope } from '#lib/types.ts';
 	import { toast } from '#lib/stores/toast.svelte.ts';
@@ -27,18 +27,20 @@
 		'orders:read': false,
 		'orders:write': false,
 		'research:read': false,
-		'research:write': false
+		'research:write': false,
+		'marketing:read': false,
+		'marketing:write': false
 	});
 	let expiresInDays = $state('');
 
 	let newlyCreatedKey = $state<string | null>(null);
 	let copiedNewKey = $state(false);
 
-	type SnippetTab = 'create' | 'ready' | 'claim' | 'published' | 'failed' | 'orders' | 'research';
+	type SnippetTab = 'create' | 'ready' | 'claim' | 'ig_publish' | 'published' | 'failed' | 'orders' | 'research' | 'marketing';
 	let activeSnippet = $state<SnippetTab>('create');
 	let copiedSnippet = $state(false);
 
-	const apiBase = $derived(getApiBaseUrl());
+	const apiBase = $derived(getDisplayApiBaseUrl());
 	const sampleToken = $derived(newlyCreatedKey ?? 'dfmt_live_YOUR_API_KEY');
 
 	const snippetText = $derived(() => {
@@ -63,6 +65,16 @@
   -H "Authorization: Bearer ${sampleToken}" \\
   -H "Content-Type: application/json" \\
   -d '{"only_due": true, "lease_seconds": 900}' | jq`;
+			case 'ig_publish':
+				return `# 1. Cek kesiapan Instagram API with Unified Login (wajib JPEG & HTTPS publik)
+curl -sS "${apiBase}/api/v1/carousels/<CAROUSEL_ID>/instagram-preflight" \\
+  -H "Authorization: Bearer ${sampleToken}" | jq
+
+# 2. Publish langsung via backend (graph.facebook.com/v27.0)
+curl -sS -X POST "${apiBase}/api/v1/carousels/<CAROUSEL_ID>/publish-now" \\
+  -H "Authorization: Bearer ${sampleToken}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"check_quota": true}' | jq`;
 			case 'published':
 				return `curl -sS -X POST "${apiBase}/api/v1/carousels/<CAROUSEL_ID>/published" \\
   -H "Authorization: Bearer ${sampleToken}" \\
@@ -86,6 +98,16 @@ curl -sS -X POST "${apiBase}/api/v1/research" \\
   -H "Authorization: Bearer ${sampleToken}" \\
   -H "Content-Type: application/json" \\
   -d '{"idea_type":"before_after","title":"Margin 4-4-3-3 & Daftar Isi Otomatis","hook":"Sering revisi cuma gara-gara margin?"}'`;
+			case 'marketing':
+				return `# 1. Lihat live snapshot 7 hari & jadwal Divisi Marketing
+curl -sS "${apiBase}/api/v1/marketing/overview" \\
+  -H "Authorization: Bearer ${sampleToken}" | jq
+
+# 2. Trigger laporan mingguan LLM (otomatis masuk Bell / Inbox Eksekutif)
+curl -sS -X POST "${apiBase}/api/v1/marketing/reports/generate" \\
+  -H "Authorization: Bearer ${sampleToken}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"channel":"instagram","custom_focus":"Evaluasi saves carousel PKL & ide CTA","manual_metrics":{"reach":18400,"likes":642,"comments":48,"saves":215,"shares":84,"followers_total":12450,"followers_delta":185,"dm_inquiries":27},"notify_inbox":true}' | jq`;
 		}
 	});
 
@@ -301,6 +323,20 @@ curl -sS -X POST "${apiBase}/api/v1/research" \\
 						<p style="color: var(--ink-muted);">Tambah/edit kartu ide &amp; promote ke Carousel</p>
 					</div>
 				</label>
+				<label class="flex items-start gap-2.5 rounded-xl border p-2.5 cursor-pointer transition-colors hover:border-[#93C5FD]" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+					<input type="checkbox" class="mt-0.5 accent-[#2563EB]" bind:checked={selectedScopes['marketing:read']} />
+					<div class="text-xs">
+						<p class="font-mono font-bold" style="color: var(--ink-primary);">marketing:read</p>
+						<p style="color: var(--ink-muted);">Baca overview &amp; arsip laporan mingguan Marketing</p>
+					</div>
+				</label>
+				<label class="flex items-start gap-2.5 rounded-xl border p-2.5 cursor-pointer transition-colors hover:border-[#93C5FD]" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+					<input type="checkbox" class="mt-0.5 accent-[#2563EB]" bind:checked={selectedScopes['marketing:write']} />
+					<div class="text-xs">
+						<p class="font-mono font-bold" style="color: var(--ink-primary);">marketing:write</p>
+						<p style="color: var(--ink-muted);">Generate laporan mingguan Marketing (LLM &amp; fallback)</p>
+					</div>
+				</label>
 			</fieldset>
 
 			<div>
@@ -420,10 +456,12 @@ curl -sS -X POST "${apiBase}/api/v1/research" \\
 				{ id: 'create', label: 'POST Carousel (Multipart)' },
 				{ id: 'ready', label: 'GET Ready Queue' },
 				{ id: 'claim', label: 'POST Claim Next' },
+				{ id: 'ig_publish', label: 'IG Publish' },
 				{ id: 'published', label: 'POST Published' },
 				{ id: 'failed', label: 'POST Failed' },
 				{ id: 'orders', label: 'Orders Agent 1' },
-				{ id: 'research', label: 'POST Research Ide' }
+				{ id: 'research', label: 'POST Research Ide' },
+				{ id: 'marketing', label: 'Marketing Weekly' }
 			] as tab (tab.id)}
 				<button
 					type="button"

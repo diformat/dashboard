@@ -6,7 +6,15 @@ import type {
 	CarouselListResponse,
 	CreateApiKeyResponse,
 	CreateResearchIdeaPayload,
+	InstagramConnection,
+	InstagramPreflightResponse,
+	InstagramStatusResponse,
 	LoginResponse,
+	ManualConnectInstagramResponse,
+	MarketingOverviewResponse,
+	MarketingReportListResponse,
+	MarketingReportStatus,
+	MarketingWeeklyReport,
 	MeResponse,
 	OrderDetail,
 	OrderListResponse,
@@ -17,6 +25,7 @@ import type {
 	PublicOrderStatusResponse,
 	ResearchIdea,
 	ResearchListResponse,
+	StartInstagramOAuthResponse,
 	StatsResponse,
 	UpdateCarouselPayload,
 	UpdateOrderPayload,
@@ -41,10 +50,21 @@ export class ApiError extends Error {
 export function getApiBaseUrl(): string {
 	if (typeof window !== 'undefined') {
 		const override = localStorage.getItem(API_BASE_OVERRIDE_KEY)?.trim();
-		if (override) return override.replace(/\/+$/, '');
+		if (override) {
+			if (override === 'same-origin' || override === '/') return '';
+			return override.replace(/\/+$/, '');
+		}
 	}
 	const configured = PUBLIC_API_BASE_URL?.trim();
+	if (configured === 'same-origin' || configured === '/') return '';
 	if (configured) return configured.replace(/\/+$/, '');
+	return 'http://localhost:8080';
+}
+
+export function getDisplayApiBaseUrl(): string {
+	const base = getApiBaseUrl();
+	if (base) return base;
+	if (typeof window !== 'undefined') return window.location.origin;
 	return 'http://localhost:8080';
 }
 
@@ -409,5 +429,139 @@ export const api = {
 	promoteResearchIdea: (id: string) =>
 		request<CarouselDetail>(`/api/v1/research/${id}/promote`, {
 			method: 'POST'
+		}),
+
+	// ---------- Slide Raw Proxy & In-Place Replace (Client JPEG Conversion) ----------
+	getSlideRawBlob: async (carouselId: string, slideId: string): Promise<Blob> => {
+		const base = getApiBaseUrl();
+		const token = getStoredToken();
+		const headers = new Headers();
+		if (token) {
+			headers.set('Authorization', `Bearer ${token}`);
+		}
+		const response = await fetch(`${base}/api/v1/carousels/${carouselId}/slides/${slideId}/raw`, {
+			headers
+		});
+		if (!response.ok) {
+			throw new ApiError(
+				response.status,
+				'slide_raw_failed',
+				`Gagal mengambil file slide (${response.status})`
+			);
+		}
+		return response.blob();
+	},
+
+	replaceSlideFile: (carouselId: string, slideId: string, file: File) => {
+		const fd = new FormData();
+		fd.append('file', file);
+		return request<CarouselDetail>(`/api/v1/carousels/${carouselId}/slides/${slideId}/file`, {
+			method: 'PUT',
+			body: fd
+		});
+	},
+
+	// ---------- Instagram API with Unified Login (Meta 2026) ----------
+	getInstagramStatus: (includeQuota = true) =>
+		request<InstagramStatusResponse>(
+			`/api/v1/integrations/instagram/status?include_quota=${includeQuota ? 'true' : 'false'}`
+		),
+
+	startInstagramOAuth: (payload: { return_url?: string; rerequest?: boolean } = {}) =>
+		request<StartInstagramOAuthResponse>('/api/v1/integrations/instagram/oauth/start', {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		}),
+
+	manualConnectInstagram: (payload: {
+		access_token: string;
+		config_id?: string;
+		preferred_ig_account_id?: string;
+	}) =>
+		request<ManualConnectInstagramResponse>('/api/v1/integrations/instagram/manual-connect', {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		}),
+
+	selectInstagramAccount: (connection_id: string) =>
+		request<InstagramConnection>('/api/v1/integrations/instagram/select-account', {
+			method: 'POST',
+			body: JSON.stringify({ connection_id })
+		}),
+
+	verifyInstagramConnection: (id: string) =>
+		request<InstagramStatusResponse>(`/api/v1/integrations/instagram/connections/${id}/verify`, {
+			method: 'POST'
+		}),
+
+	subscribeInstagramWebhooks: (id: string, fields?: string[]) =>
+		request<InstagramConnection>(
+			`/api/v1/integrations/instagram/connections/${id}/subscribe-webhooks`,
+			{
+				method: 'POST',
+				body: JSON.stringify(fields ? { fields } : {})
+			}
+		),
+
+	deleteInstagramConnection: (id: string) =>
+		request<void>(`/api/v1/integrations/instagram/connections/${id}`, {
+			method: 'DELETE'
+		}),
+
+	getCarouselInstagramPreflight: (carouselId: string) =>
+		request<InstagramPreflightResponse>(`/api/v1/carousels/${carouselId}/instagram-preflight`),
+
+	publishCarouselNow: (carouselId: string, checkQuota = true) =>
+		request<CarouselDetail>(`/api/v1/carousels/${carouselId}/publish-now`, {
+			method: 'POST',
+			body: JSON.stringify({ check_quota: checkQuota })
+		}),
+
+	// ---------- Divisi Marketing — Weekly Reports & LLM Analytics ----------
+	getMarketingOverview: () => request<MarketingOverviewResponse>('/api/v1/marketing/overview'),
+
+	listMarketingReports: (params: { channel?: string; status?: string; limit?: number } = {}) => {
+		const sp = new URLSearchParams();
+		if (params.channel) sp.set('channel', params.channel);
+		if (params.status) sp.set('status', params.status);
+		if (params.limit) sp.set('limit', String(params.limit));
+		const qs = sp.toString();
+		return request<MarketingReportListResponse>(`/api/v1/marketing/reports${qs ? `?${qs}` : ''}`);
+	},
+
+	getMarketingReport: (id: string) =>
+		request<MarketingWeeklyReport>(`/api/v1/marketing/reports/${id}`),
+
+	generateMarketingReport: (
+		payload: {
+			period_start?: string;
+			period_end?: string;
+			channel?: string;
+			custom_focus?: string;
+			manual_metrics?: Record<string, unknown>;
+			notify_inbox?: boolean;
+		} = {}
+	) =>
+		request<MarketingWeeklyReport>('/api/v1/marketing/reports/generate', {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		}),
+
+	updateMarketingReport: (
+		id: string,
+		payload: {
+			status?: MarketingReportStatus;
+			executive_note?: string | null;
+			short_note?: string;
+		}
+	) =>
+		request<MarketingWeeklyReport>(`/api/v1/marketing/reports/${id}`, {
+			method: 'PATCH',
+			body: JSON.stringify(payload)
+		}),
+
+	deleteMarketingReport: (id: string) =>
+		request<void>(`/api/v1/marketing/reports/${id}`, {
+			method: 'DELETE'
 		})
 };

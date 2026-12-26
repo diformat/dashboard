@@ -12,6 +12,8 @@ use crate::{error::AppError, models::HealthResponse, storage::StorageClient, App
 pub mod api_keys;
 pub mod auth;
 pub mod carousels;
+pub mod instagram;
+pub mod marketing;
 pub mod openapi;
 pub mod orders;
 pub mod permissions;
@@ -148,6 +150,22 @@ pub fn build_router(state: AppState) -> Router {
             patch(carousels::update_slide).delete(carousels::delete_slide),
         )
         .route(
+            "/api/v1/carousels/{id}/slides/{slide_id}/raw",
+            get(carousels::get_slide_raw),
+        )
+        .route(
+            "/api/v1/carousels/{id}/slides/{slide_id}/file",
+            put(carousels::replace_slide_file),
+        )
+        .route(
+            "/api/v1/carousels/{id}/instagram-preflight",
+            get(instagram::carousel_instagram_preflight),
+        )
+        .route(
+            "/api/v1/carousels/{id}/publish-now",
+            post(instagram::publish_carousel_now),
+        )
+        .route(
             "/api/v1/carousels/{id}/claim",
             post(carousels::claim_carousel),
         )
@@ -166,6 +184,56 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/carousels/{id}/unlock",
             post(carousels::unlock_carousel),
+        )
+        // Instagram API with Unified Login (Meta 2026)
+        .route(
+            "/api/v1/integrations/instagram/status",
+            get(instagram::get_instagram_status),
+        )
+        .route(
+            "/api/v1/integrations/instagram/oauth/start",
+            post(instagram::start_instagram_oauth),
+        )
+        .route(
+            "/api/v1/integrations/instagram/oauth/callback",
+            get(instagram::instagram_oauth_callback),
+        )
+        .route(
+            "/api/v1/integrations/instagram/manual-connect",
+            post(instagram::manual_connect_instagram),
+        )
+        .route(
+            "/api/v1/integrations/instagram/select-account",
+            post(instagram::select_instagram_account),
+        )
+        .route(
+            "/api/v1/integrations/instagram/connections/{id}/verify",
+            post(instagram::verify_instagram_connection),
+        )
+        .route(
+            "/api/v1/integrations/instagram/connections/{id}/subscribe-webhooks",
+            post(instagram::subscribe_instagram_webhooks),
+        )
+        .route(
+            "/api/v1/integrations/instagram/connections/{id}",
+            delete(instagram::delete_instagram_connection),
+        )
+        // Meta Webhooks & App Review Callbacks
+        .route(
+            "/api/v1/webhooks/meta",
+            get(instagram::verify_meta_webhook).post(instagram::receive_meta_webhook),
+        )
+        .route(
+            "/api/v1/webhooks/meta/deauthorize",
+            post(instagram::meta_deauthorize_callback),
+        )
+        .route(
+            "/api/v1/webhooks/meta/data-deletion",
+            post(instagram::meta_data_deletion_callback),
+        )
+        .route(
+            "/api/v1/webhooks/meta/data-deletion/{code}",
+            get(instagram::get_meta_data_deletion_status),
         )
         // Public Client Intake
         .route("/api/v1/public/orders", post(orders::public_create_order))
@@ -230,6 +298,25 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/research/{id}/promote",
             post(research::promote_research_idea),
+        )
+        // Divisi Marketing — Weekly Reports & LLM Analytics
+        .route(
+            "/api/v1/marketing/overview",
+            get(marketing::get_marketing_overview),
+        )
+        .route(
+            "/api/v1/marketing/reports",
+            get(marketing::list_marketing_reports),
+        )
+        .route(
+            "/api/v1/marketing/reports/generate",
+            post(marketing::generate_marketing_report),
+        )
+        .route(
+            "/api/v1/marketing/reports/{id}",
+            get(marketing::get_marketing_report)
+                .patch(marketing::update_marketing_report)
+                .delete(marketing::delete_marketing_report),
         )
         // Unified Inbox Permission
         .route("/api/v1/permissions", get(permissions::list_permissions))

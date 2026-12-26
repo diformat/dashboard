@@ -2,7 +2,7 @@
 	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
-	import { api, getApiBaseUrl } from '#lib/api.ts';
+	import { api, getDisplayApiBaseUrl } from '#lib/api.ts';
 	import {
 		formatRelativeTime,
 		formatReporterName,
@@ -18,6 +18,7 @@
 		Bell,
 		BookOpen,
 		Briefcase,
+		Camera,
 		CheckCircle2,
 		ChevronRight,
 		Compass,
@@ -25,6 +26,7 @@
 		Globe,
 		KeyRound,
 		LogOut,
+		Megaphone,
 		Menu,
 		Moon,
 		Palette,
@@ -55,24 +57,32 @@
 	let newPassword = $state('');
 	let savingPassword = $state(false);
 
-	const apiDocsUrl = $derived(`${getApiBaseUrl()}/docs`);
+	const apiDocsUrl = $derived(`${getDisplayApiBaseUrl()}/docs`);
 	const pathname = $derived(page.url.pathname);
 
 	const isWorkersActive = $derived(pathname.startsWith('/orders'));
 	const isDesignerActive = $derived(pathname === '/' || pathname.startsWith('/carousels'));
 	const isResearcherActive = $derived(pathname.startsWith('/research'));
+	const isMarketingActive = $derived(pathname.startsWith('/marketing'));
+	const isInstagramActive = $derived(pathname.startsWith('/integrations/instagram'));
 	const isKeysActive = $derived(pathname.startsWith('/keys'));
 	const isInboxActive = $derived(pathname.startsWith('/inbox'));
 
 	const breadcrumb = $derived.by(() => {
 		if (isWorkersActive) {
 			return {
-				group: 'Tim Pekerja',
+				group: 'Divisi',
 				current: pathname.startsWith('/orders/') ? 'Workers · Detail Order' : 'Workers'
 			};
 		}
 		if (isResearcherActive) {
-			return { group: 'Tim Pekerja', current: 'Researcher' };
+			return { group: 'Divisi', current: 'Researcher' };
+		}
+		if (isMarketingActive) {
+			return { group: 'Divisi', current: 'Marketing' };
+		}
+		if (isInstagramActive) {
+			return { group: 'Integrasi & API', current: 'Instagram Unified Login' };
 		}
 		if (isKeysActive) {
 			return { group: 'Integrasi & API', current: 'API Keys & Token' };
@@ -81,7 +91,7 @@
 			return { group: 'Executive', current: 'Notifikasi & Persetujuan' };
 		}
 		return {
-			group: 'Tim Pekerja',
+			group: 'Divisi',
 			current: pathname.startsWith('/carousels/') ? 'Designer · Studio Slide' : 'Designer'
 		};
 	});
@@ -185,14 +195,14 @@
 
 		<!-- Grouped Navigation -->
 		<nav class="sidebar-scroll flex-1 overflow-y-auto px-1.5 py-2.5 space-y-3" aria-label="Menu utama">
-			<!-- Group 1: TIM PEKERJA -->
+			<!-- Group 1: DIVISI -->
 			<div class="space-y-0.5">
 				{#if !collapsed}
 					<p
 						class="px-2 pb-0.5 text-[8.5px] font-extrabold uppercase tracking-[0.1em] opacity-65"
 						style="color: var(--ink-muted);"
 					>
-						Tim Pekerja
+						Divisi
 					</p>
 				{:else}
 					<div class="mx-1.5 mb-1 border-t" style="border-color: var(--border-hairline);"></div>
@@ -234,6 +244,19 @@
 					<Compass class="h-3.5 w-3.5 shrink-0" />
 					{#if !collapsed}
 						<span class="truncate">Researcher</span>
+					{/if}
+				</a>
+
+				<a
+					href="/marketing"
+					class="sidebar-link {isMarketingActive ? 'sidebar-link-active' : ''} {collapsed
+						? 'justify-center px-0'
+						: ''}"
+					title="Marketing — Analitik & Laporan Mingguan"
+				>
+					<Megaphone class="h-3.5 w-3.5 shrink-0" />
+					{#if !collapsed}
+						<span class="truncate">Marketing</span>
 					{/if}
 				</a>
 			</div>
@@ -278,6 +301,19 @@
 				{:else}
 					<div class="mx-1.5 mb-1 border-t" style="border-color: var(--border-hairline);"></div>
 				{/if}
+
+				<a
+					href="/integrations/instagram"
+					class="sidebar-link {isInstagramActive ? 'sidebar-link-active' : ''} {collapsed
+						? 'justify-center px-0'
+						: ''}"
+					title="Instagram — Unified Login & Direct Publish"
+				>
+					<Camera class="h-3.5 w-3.5 shrink-0" />
+					{#if !collapsed}
+						<span class="truncate">Instagram</span>
+					{/if}
+				</a>
 
 				<a
 					href="/keys"
@@ -394,7 +430,7 @@
 				<nav class="sidebar-scroll flex-1 overflow-y-auto px-1.5 py-2.5 space-y-3">
 					<div class="space-y-0.5">
 						<p class="px-2 pb-0.5 text-[8.5px] font-extrabold uppercase tracking-[0.1em] opacity-65" style="color: var(--ink-muted);">
-							Tim Pekerja
+							Divisi
 						</p>
 						<a href="/orders" onclick={closeOverlays} class="sidebar-link {isWorkersActive ? 'sidebar-link-active' : ''}">
 							<Briefcase class="h-3.5 w-3.5 shrink-0" />
@@ -407,6 +443,10 @@
 						<a href="/research" onclick={closeOverlays} class="sidebar-link {isResearcherActive ? 'sidebar-link-active' : ''}">
 							<Compass class="h-3.5 w-3.5 shrink-0" />
 							<span class="truncate">Researcher</span>
+						</a>
+						<a href="/marketing" onclick={closeOverlays} class="sidebar-link {isMarketingActive ? 'sidebar-link-active' : ''}">
+							<Megaphone class="h-3.5 w-3.5 shrink-0" />
+							<span class="truncate">Marketing</span>
 						</a>
 					</div>
 
@@ -425,6 +465,10 @@
 						<p class="px-2 pb-0.5 text-[8.5px] font-extrabold uppercase tracking-[0.1em] opacity-65" style="color: var(--ink-muted);">
 							Integrasi &amp; API
 						</p>
+						<a href="/integrations/instagram" onclick={closeOverlays} class="sidebar-link {isInstagramActive ? 'sidebar-link-active' : ''}">
+							<Camera class="h-3.5 w-3.5 shrink-0" />
+							<span class="truncate">Instagram</span>
+						</a>
 						<a href="/keys" onclick={closeOverlays} class="sidebar-link {isKeysActive ? 'sidebar-link-active' : ''}">
 							<KeyRound class="h-3.5 w-3.5 shrink-0" />
 							<span class="truncate">API Keys</span>
@@ -601,7 +645,7 @@
 								Semua laporan tim sudah beres di-ACC.
 							</p>
 							<p class="text-[11px]" style="color: var(--ink-muted);">
-								Notifikasi baru dari Workers, Designer, dan Researcher akan muncul di sini.
+								Notifikasi baru dari Workers, Designer, Researcher, dan Marketing akan muncul di sini.
 							</p>
 						</div>
 					{:else}

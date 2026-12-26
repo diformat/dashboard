@@ -40,6 +40,9 @@ pub enum AppError {
     #[error("{0}")]
     TooManyRequests(String),
 
+    #[error("{0}")]
+    BadGateway(String),
+
     #[error("Internal error: {0}")]
     Internal(String),
 }
@@ -54,6 +57,7 @@ impl AppError {
             AppError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
             AppError::PayloadTooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
             AppError::TooManyRequests(_) => (StatusCode::TOO_MANY_REQUESTS, "too_many_requests"),
+            AppError::BadGateway(_) => (StatusCode::BAD_GATEWAY, "upstream_error"),
             AppError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
         }
     }

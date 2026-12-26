@@ -75,12 +75,15 @@ async fn main() {
         "Starting diformat.id dashboard API server"
     );
 
-    let app = build_app(AppState {
+    let state = AppState {
         pool,
         storage,
         config,
         intake_rate_limiter: Default::default(),
-    });
+    };
+    diformat_dashboard::marketing::spawn_weekly_marketing_scheduler(state.clone());
+
+    let app = build_app(state);
 
     let listener = tokio::net::TcpListener::bind(addr)
         .await

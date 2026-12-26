@@ -1,6 +1,7 @@
 <script lang="ts">
 	import { api } from '#lib/api.ts';
 	import { normalizeHashtagsInput, parseTagInput } from '#lib/format.ts';
+	import { convertBlobToJpegFile } from '#lib/imageConvert.ts';
 	import { toast } from '#lib/stores/toast.svelte.ts';
 	import type { AspectRatio, CarouselDetail, CarouselStatus } from '#lib/types.ts';
 	import { X, Upload, ImagePlus, Trash2, ArrowUp, ArrowDown } from 'lucide-svelte';
@@ -23,6 +24,7 @@
 	let scheduledLocal = $state('');
 	let externalId = $state('');
 	let notes = $state('');
+	let autoConvertJpeg = $state(true);
 	let selectedFiles = $state<{ id: string; file: File; previewUrl: string }[]>([]);
 	let submitting = $state(false);
 	let errorMsg = $state('');
@@ -76,6 +78,7 @@
 		scheduledLocal = '';
 		externalId = '';
 		notes = '';
+		autoConvertJpeg = true;
 		selectedFiles = [];
 		errorMsg = '';
 	}
@@ -112,7 +115,11 @@
 				}
 			}
 			for (const entry of selectedFiles) {
-				fd.append('slides', entry.file);
+				let fileToUpload = entry.file;
+				if (autoConvertJpeg && entry.file.type !== 'image/jpeg') {
+					fileToUpload = await convertBlobToJpegFile(entry.file, entry.file.name, 0.92);
+				}
+				fd.append('slides', fileToUpload);
 			}
 
 			const created = await api.createCarouselMultipart(fd);
@@ -257,6 +264,15 @@
 						<p class="text-xs" style="color: var(--ink-muted);">
 							PNG, JPG, atau WebP • maks 10 MB per slide
 						</p>
+					</label>
+
+					<label class="mt-2.5 inline-flex items-center gap-2 text-xs cursor-pointer select-none" style="color: var(--ink-secondary);">
+						<input
+							type="checkbox"
+							bind:checked={autoConvertJpeg}
+							class="rounded border-[#94A3B8] accent-[#2563EB]"
+						/>
+						<span>Auto-konversi PNG/WebP → JPEG agar langsung siap publish Instagram API</span>
 					</label>
 
 					{#if selectedFiles.length > 0}

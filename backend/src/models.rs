@@ -100,6 +100,10 @@ pub enum ApiScope {
     ResearchRead,
     #[serde(rename = "research:write")]
     ResearchWrite,
+    #[serde(rename = "marketing:read")]
+    MarketingRead,
+    #[serde(rename = "marketing:write")]
+    MarketingWrite,
 }
 
 impl ApiScope {
@@ -112,6 +116,8 @@ impl ApiScope {
             ApiScope::OrdersWrite => "orders:write",
             ApiScope::ResearchRead => "research:read",
             ApiScope::ResearchWrite => "research:write",
+            ApiScope::MarketingRead => "marketing:read",
+            ApiScope::MarketingWrite => "marketing:write",
         }
     }
 
@@ -124,6 +130,8 @@ impl ApiScope {
             "orders:write" => Some(ApiScope::OrdersWrite),
             "research:read" => Some(ApiScope::ResearchRead),
             "research:write" => Some(ApiScope::ResearchWrite),
+            "marketing:read" => Some(ApiScope::MarketingRead),
+            "marketing:write" => Some(ApiScope::MarketingWrite),
             _ => None,
         }
     }
@@ -939,6 +947,7 @@ pub enum PermissionGateType {
     OrderQa,
     ResearchIdea,
     CarouselPublish,
+    MarketingWeeklyReport,
 }
 
 impl PermissionGateType {
@@ -949,6 +958,7 @@ impl PermissionGateType {
             PermissionGateType::OrderQa => "order_qa",
             PermissionGateType::ResearchIdea => "research_idea",
             PermissionGateType::CarouselPublish => "carousel_publish",
+            PermissionGateType::MarketingWeeklyReport => "marketing_weekly_report",
         }
     }
 
@@ -958,6 +968,7 @@ impl PermissionGateType {
             "order_qa" => PermissionGateType::OrderQa,
             "research_idea" => PermissionGateType::ResearchIdea,
             "carousel_publish" => PermissionGateType::CarouselPublish,
+            "marketing_weekly_report" => PermissionGateType::MarketingWeeklyReport,
             _ => PermissionGateType::OrderQuote,
         }
     }
@@ -1024,4 +1035,362 @@ pub struct DecidePermissionRequest {
     /// `"approve"` or `"reject"`
     pub decision: String,
     pub note: Option<String>,
+}
+
+// ============================================================
+// Instagram API with Unified Login (Meta 2026) & Webhooks
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InstagramConfigSummary {
+    pub configured: bool,
+    pub missing_env_vars: Vec<String>,
+    pub graph_version: String,
+    pub graph_host: String,
+    pub login_type: String,
+    pub has_app_id: bool,
+    pub has_app_secret: bool,
+    pub has_config_id: bool,
+    pub has_webhook_verify_token: bool,
+    pub oauth_redirect_uri: Option<String>,
+    pub configured_permissions: Vec<String>,
+    pub allow_insecure_media_urls: bool,
+    pub frontend_base_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InstagramQuotaDto {
+    pub quota_usage: i64,
+    pub quota_total: Option<i64>,
+    pub quota_duration_seconds: Option<i64>,
+    pub remaining: Option<i64>,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InstagramConnectionDto {
+    pub id: String,
+    pub ig_account_id: String,
+    pub username: Option<String>,
+    pub name: Option<String>,
+    pub profile_picture_url: Option<String>,
+    pub followers_count: Option<i64>,
+    pub media_count: Option<i64>,
+    pub login_mode: String,
+    pub token_type: String,
+    pub token_expires_at: Option<String>,
+    pub client_business_id: Option<String>,
+    pub system_user_id: Option<String>,
+    pub config_id: Option<String>,
+    pub granted_scopes: Vec<String>,
+    pub permissions_source: String,
+    pub status: String,
+    pub is_active: bool,
+    pub webhook_subscribed: bool,
+    pub webhook_fields: Vec<String>,
+    pub webhook_checked_at: Option<String>,
+    pub last_error: Option<String>,
+    pub last_verified_at: Option<String>,
+    pub connected_by: String,
+    pub connected_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InstagramWebhookEventDto {
+    pub id: String,
+    pub object_type: String,
+    pub ig_account_id: Option<String>,
+    pub field: Option<String>,
+    pub summary: String,
+    pub received_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InstagramStatusResponse {
+    pub config: InstagramConfigSummary,
+    pub connections: Vec<InstagramConnectionDto>,
+    pub active_connection_id: Option<String>,
+    pub quota: Option<InstagramQuotaDto>,
+    pub quota_error: Option<String>,
+    pub recent_webhook_events: Vec<InstagramWebhookEventDto>,
+}
+
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+pub struct InstagramStatusQuery {
+    pub include_quota: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct StartInstagramOAuthRequest {
+    pub return_url: Option<String>,
+    pub rerequest: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct StartInstagramOAuthResponse {
+    pub authorization_url: String,
+    pub state: String,
+    pub expires_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct ManualConnectInstagramRequest {
+    pub access_token: String,
+    pub config_id: Option<String>,
+    pub preferred_ig_account_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ManualConnectInstagramResponse {
+    pub discovered_count: usize,
+    pub connections: Vec<InstagramConnectionDto>,
+    pub active_connection_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct SelectInstagramAccountRequest {
+    pub connection_id: String,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct SubscribeWebhooksRequest {
+    pub fields: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct PublishCarouselNowRequest {
+    pub check_quota: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InstagramPreflightSlideIssue {
+    pub slide_id: String,
+    pub position: i64,
+    pub filename: String,
+    pub mime_type: String,
+    pub url: String,
+    pub issues: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct InstagramPreflightResponse {
+    pub ready_to_publish: bool,
+    pub has_active_connection: bool,
+    pub active_account_id: Option<String>,
+    pub active_username: Option<String>,
+    pub connection_status: Option<String>,
+    pub caption_length: usize,
+    pub max_caption_length: usize,
+    pub slide_count: usize,
+    pub max_slides: usize,
+    pub is_single_image: bool,
+    pub non_jpeg_slide_ids: Vec<String>,
+    pub blocking_issues: Vec<String>,
+    pub warnings: Vec<String>,
+    pub slide_issues: Vec<InstagramPreflightSlideIssue>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MetaDataDeletionResponse {
+    pub url: String,
+    pub confirmation_code: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MetaDataDeletionStatusResponse {
+    pub confirmation_code: String,
+    pub status: String,
+    pub affected_connections: i64,
+    pub requested_at: String,
+    pub completed_at: String,
+}
+
+// ============================================================
+// Divisi Marketing — Weekly Social Media Reports & LLM Analytics
+// ============================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum MarketingReportStatus {
+    Submitted,
+    Acknowledged,
+    RevisionRequested,
+}
+
+impl MarketingReportStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            MarketingReportStatus::Submitted => "submitted",
+            MarketingReportStatus::Acknowledged => "acknowledged",
+            MarketingReportStatus::RevisionRequested => "revision_requested",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "acknowledged" => MarketingReportStatus::Acknowledged,
+            "revision_requested" => MarketingReportStatus::RevisionRequested,
+            _ => MarketingReportStatus::Submitted,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MarketingCategoryMetric {
+    pub category: String,
+    pub count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MarketingDailyPoint {
+    pub date: String,
+    pub label: String,
+    pub posts_published: i64,
+    pub orders_received: i64,
+    pub interactions: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct MarketingMetricsSnapshot {
+    pub posts_published: i64,
+    pub posts_created: i64,
+    pub carousels_ready: i64,
+    pub carousels_in_review: i64,
+    pub carousels_failed: i64,
+    pub research_ideas_created: i64,
+    pub orders_incoming: i64,
+    pub orders_completed: i64,
+    pub orders_revenue_idr: i64,
+    pub followers_total: Option<i64>,
+    pub followers_delta: Option<i64>,
+    pub reach: Option<i64>,
+    pub impressions: Option<i64>,
+    pub profile_visits: Option<i64>,
+    pub likes: i64,
+    pub comments: i64,
+    pub saves: i64,
+    pub shares: i64,
+    pub dm_inquiries: i64,
+    pub engagement_rate_pct: f64,
+    pub top_post_title: Option<String>,
+    pub top_post_permalink: Option<String>,
+    pub category_breakdown: Vec<MarketingCategoryMetric>,
+    pub daily_trend: Vec<MarketingDailyPoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MarketingAnalysisPoint {
+    pub area: String,
+    pub finding: String,
+    /// `"positive"`, `"neutral"`, or `"warning"`
+    pub impact: String,
+    pub metric_highlight: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct MarketingContentHighlight {
+    pub title: String,
+    pub format: String,
+    pub metric_label: String,
+    pub insight: String,
+    pub permalink: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct MarketingManualMetricsInput {
+    pub followers_total: Option<i64>,
+    pub followers_delta: Option<i64>,
+    pub reach: Option<i64>,
+    pub impressions: Option<i64>,
+    pub profile_visits: Option<i64>,
+    pub likes: Option<i64>,
+    pub comments: Option<i64>,
+    pub saves: Option<i64>,
+    pub shares: Option<i64>,
+    pub dm_inquiries: Option<i64>,
+    pub extra_notes: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct GenerateMarketingReportRequest {
+    pub period_start: Option<String>,
+    pub period_end: Option<String>,
+    /// `"all"`, `"instagram"`, `"tiktok"`, or `"threads"`
+    pub channel: Option<String>,
+    pub custom_focus: Option<String>,
+    pub manual_metrics: Option<MarketingManualMetricsInput>,
+    pub notify_inbox: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct UpdateMarketingReportRequest {
+    pub status: Option<MarketingReportStatus>,
+    pub executive_note: Option<Option<String>>,
+    pub short_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MarketingWeeklyReportDto {
+    pub id: String,
+    pub week_label: String,
+    pub period_start: String,
+    pub period_end: String,
+    pub channel: String,
+    pub title: String,
+    pub executive_summary: String,
+    pub short_note: String,
+    pub metrics: MarketingMetricsSnapshot,
+    pub analysis_points: Vec<MarketingAnalysisPoint>,
+    pub action_items: Vec<String>,
+    pub top_content: Vec<MarketingContentHighlight>,
+    pub data_source: String,
+    pub llm_used: bool,
+    pub llm_model: Option<String>,
+    pub custom_focus: Option<String>,
+    pub status: MarketingReportStatus,
+    pub executive_note: Option<String>,
+    pub acknowledged_by: Option<String>,
+    pub acknowledged_at: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MarketingReportListResponse {
+    pub items: Vec<MarketingWeeklyReportDto>,
+    pub total: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+pub struct ListMarketingReportsQuery {
+    pub channel: Option<String>,
+    pub status: Option<String>,
+    pub limit: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MarketingScheduleStatus {
+    pub enabled: bool,
+    pub weekday: String,
+    pub hour_utc: u32,
+    pub wib_label: String,
+    pub current_week_label: String,
+    pub has_current_week_report: bool,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct MarketingOverviewResponse {
+    pub llm_configured: bool,
+    pub llm_model: String,
+    pub instagram_connected: bool,
+    pub instagram_username: Option<String>,
+    pub live_period_start: String,
+    pub live_period_end: String,
+    pub live_metrics: MarketingMetricsSnapshot,
+    pub schedule: MarketingScheduleStatus,
+    pub total_reports: i64,
+    pub unacknowledged_count: i64,
+    pub latest_report: Option<MarketingWeeklyReportDto>,
 }

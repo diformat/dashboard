@@ -364,10 +364,11 @@ dependencies = [
 
 [[package]]
 name = "diformat-dashboard"
-version = "0.3.0"
+version = "0.6.0"
 dependencies = [
  "argon2",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "dotenvy",
  "flate2",
@@ -379,6 +380,7 @@ dependencies = [
  "quick-xml",
  "rand 0.8.8",
  "reqwest",
+ "ring",
  "serde",
  "serde_json",
  "sha2",
@@ -390,6 +392,7 @@ dependencies = [
  "tower-http",
  "tracing",
  "tracing-subscriber",
+ "url",
  "utoipa",
  "uuid",
  "zip",

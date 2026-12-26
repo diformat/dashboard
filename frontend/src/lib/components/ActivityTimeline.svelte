@@ -32,16 +32,22 @@
 				return `menambahkan ${details.added_count ?? 0} slide baru`;
 			case 'slides_reordered':
 				return `mengatur ulang urutan ${details.count ?? 0} slide`;
+			case 'slide_replaced':
+				return `mengonversi/mengganti file slide (${details.previous_filename ?? 'lama'} → ${details.filename ?? 'baru'})`;
 			case 'slide_deleted':
 				return `menghapus slide (${details.filename ?? 'file'})`;
 			case 'claimed':
-				return 'mengambil lock publishing untuk dikirim ke IG';
+				return details.method === 'instagram_unified_login'
+					? 'memulai publish langsung via Instagram Unified Login'
+					: 'mengambil lock publishing untuk dikirim ke IG';
 			case 'released':
 				return 'melepas lock publishing kembali ke ready';
 			case 'unlocked':
 				return `force-unlock dari ${details.from ?? '?'} kembali ke ready`;
 			case 'published':
-				return `berhasil dipublikasikan ke Instagram (ID: ${details.ig_post_id ?? '-'})`;
+				return details.method === 'instagram_unified_login'
+					? `berhasil dipublikasikan via Unified Login (ID: ${details.ig_post_id ?? '-'})`
+					: `berhasil dipublikasikan ke Instagram (ID: ${details.ig_post_id ?? '-'})`;
 			case 'failed':
 				return `gagal publish: ${details.error ?? 'unknown error'}`;
 			default:

@@ -13,7 +13,13 @@
 		parseTagInput,
 		toLocalDatetimeInputValue
 	} from '#lib/format.ts';
-	import type { AspectRatio, CarouselDetail, CarouselStatus } from '#lib/types.ts';
+	import { convertBlobToJpegFile } from '#lib/imageConvert.ts';
+	import type {
+		AspectRatio,
+		CarouselDetail,
+		CarouselStatus,
+		InstagramPreflightResponse
+	} from '#lib/types.ts';
 	import StatusBadge from '#lib/components/StatusBadge.svelte';
 	import InstagramPreview from '#lib/components/InstagramPreview.svelte';
 	import ActivityTimeline from '#lib/components/ActivityTimeline.svelte';
@@ -33,12 +39,19 @@
 		ArrowUp,
 		ArrowDown,
 		ExternalLink,
-		Eye
+		Eye,
+		Camera,
+		WandSparkles,
+		RefreshCw
 	} from 'lucide-svelte';
 
 	const id = $derived(page.params.id ?? '');
 
 	let detail = $state<CarouselDetail | null>(null);
+	let preflight = $state<InstagramPreflightResponse | null>(null);
+	let loadingPreflight = $state(false);
+	let convertingJpeg = $state(false);
+	let publishingNow = $state(false);
 	let loading = $state(true);
 	let saving = $state(false);
 	let uploading = $state(false);
@@ -59,6 +72,17 @@
 	const liveHashtags = $derived(normalizeHashtagsInput(hashtagsText));
 	const overdue = $derived(detail ? isScheduleOverdue(detail.scheduled_at, detail.status) : false);
 
+	async function loadPreflight(carouselId: string) {
+		loadingPreflight = true;
+		try {
+			preflight = await api.getCarouselInstagramPreflight(carouselId);
+		} catch {
+			preflight = null;
+		} finally {
+			loadingPreflight = false;
+		}
+	}
+
 	function syncFromDetail(d: CarouselDetail) {
 		detail = d;
 		title = d.title;
@@ -75,6 +99,7 @@
 			alts[s.id] = s.alt_text;
 		}
 		slideAlts = alts;
+		void loadPreflight(d.id);
 	}
 
 	async function loadDetail() {
@@ -87,6 +112,46 @@
 			toast.error(err instanceof Error ? err.message : 'Gagal memuat carousel');
 		} finally {
 			loading = false;
+		}
+	}
+
+	async function handleConvertAllToJpeg() {
+		if (!detail || !preflight || preflight.non_jpeg_slide_ids.length === 0) return;
+		convertingJpeg = true;
+		try {
+			const targetSlides = detail.slides.filter((s) =>
+				preflight?.non_jpeg_slide_ids.includes(s.id)
+			);
+			let latest: CarouselDetail | null = null;
+			for (const slide of targetSlides) {
+				const rawBlob = await api.getSlideRawBlob(detail.id, slide.id);
+				const jpegFile = await convertBlobToJpegFile(rawBlob, slide.filename, 0.92);
+				latest = await api.replaceSlideFile(detail.id, slide.id, jpegFile);
+			}
+			if (latest) {
+				syncFromDetail(latest);
+			}
+			toast.success(`${targetSlides.length} slide dikonversi ke JPEG dan siap publish Instagram API.`);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal mengonversi slide ke JPEG');
+		} finally {
+			convertingJpeg = false;
+		}
+	}
+
+	async function handlePublishNow() {
+		if (!detail) return;
+		publishingNow = true;
+		try {
+			const updated = await api.publishCarouselNow(detail.id, true);
+			syncFromDetail(updated);
+			await inbox.refresh();
+			toast.success('Carousel berhasil dipublikasikan ke Instagram via Unified Login!');
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal mempublikasikan ke Instagram');
+			await loadDetail();
+		} finally {
+			publishingNow = false;
 		}
 	}
 
@@ -569,8 +634,123 @@
 				</div>
 			</div>
 
-			<!-- Right Column: Sticky Live Instagram Preview -->
-			<div class="lg:col-span-5 lg:sticky lg:top-20">
+			<!-- Right Column: Sticky Unified Login Publish + Live Instagram Preview -->
+			<div class="lg:col-span-5 lg:sticky lg:top-20 space-y-4">
+				<section class="paper-card p-4 space-y-3">
+					<div class="flex items-center justify-between gap-2">
+						<div class="flex items-center gap-2 min-w-0">
+							<Camera class="h-4 w-4 text-[#2563EB] dark:text-[#93C5FD] shrink-0" />
+							<h2 class="text-[11px] font-bold uppercase tracking-[0.08em] truncate" style="color: var(--ink-muted);">
+								Instagram Unified Login
+							</h2>
+						</div>
+						<button
+							type="button"
+							onclick={() => detail && loadPreflight(detail.id)}
+							class="btn-ghost p-1.5"
+							aria-label="Cek ulang kesiapan Instagram"
+							title="Cek ulang kesiapan Instagram"
+						>
+							<RefreshCw class="h-3.5 w-3.5 {loadingPreflight ? 'animate-spin' : ''}" />
+						</button>
+					</div>
+
+					{#if preflight}
+						<div class="flex flex-wrap items-center gap-1.5 text-[10.5px] font-bold">
+							{#if preflight.has_active_connection}
+								<span
+									class="rounded-full px-2 py-0.5"
+									style={preflight.connection_status === 'active'
+										? 'background-color: var(--success-soft); color: var(--success);'
+										: 'background-color: var(--danger-soft); color: var(--danger);'}
+								>
+									@{preflight.active_username ?? preflight.active_account_id}
+								</span>
+							{:else}
+								<a
+									href="/integrations/instagram"
+									class="rounded-full px-2 py-0.5 underline"
+									style="background-color: #FEF08A; color: #0F172A;"
+								>
+									Hubungkan IG →
+								</a>
+							{/if}
+
+							<span
+								class="rounded-full px-2 py-0.5"
+								style={preflight.slide_count >= 1 && preflight.slide_count <= preflight.max_slides
+									? 'background-color: var(--bg-subtle); color: var(--ink-primary);'
+									: 'background-color: var(--danger-soft); color: var(--danger);'}
+							>
+								{preflight.slide_count} Slide {preflight.is_single_image ? '(Single)' : '(Carousel)'}
+							</span>
+
+							<span
+								class="rounded-full px-2 py-0.5"
+								style={preflight.non_jpeg_slide_ids.length === 0
+									? 'background-color: var(--success-soft); color: var(--success);'
+									: 'background-color: #FEF08A; color: #0F172A;'}
+							>
+								{preflight.non_jpeg_slide_ids.length === 0
+									? 'JPEG OK'
+									: `${preflight.non_jpeg_slide_ids.length} Non-JPEG`}
+							</span>
+						</div>
+
+						{#if preflight.blocking_issues.length > 0}
+							<ul class="space-y-1 text-[11px] rounded-lg border p-2.5" style="background-color: var(--danger-soft); border-color: var(--danger-border); color: var(--danger);">
+								{#each preflight.blocking_issues as issue (issue)}
+									<li class="leading-snug">• {issue}</li>
+								{/each}
+							</ul>
+						{/if}
+
+						{#if preflight.warnings.length > 0}
+							<ul class="space-y-1 text-[11px] rounded-lg border border-[#FDE047] bg-[#FEF08A] text-[#0F172A] p-2.5">
+								{#each preflight.warnings as warn (warn)}
+									<li class="leading-snug">• {warn}</li>
+								{/each}
+							</ul>
+						{/if}
+
+						<div class="flex flex-col gap-2">
+							{#if preflight.non_jpeg_slide_ids.length > 0}
+								<button
+									type="button"
+									onclick={handleConvertAllToJpeg}
+									disabled={convertingJpeg || saving}
+									class="btn-ghost w-full justify-center text-xs"
+								>
+									<WandSparkles class="h-3.5 w-3.5 text-[#2563EB] dark:text-[#93C5FD]" />
+									{convertingJpeg
+										? 'Mengonversi ke JPEG...'
+										: `Konversi ${preflight.non_jpeg_slide_ids.length} Slide ke JPEG (Siap IG)`}
+								</button>
+							{/if}
+
+							{#if detail.status === 'ready' || detail.status === 'failed'}
+								<button
+									type="button"
+									onclick={handlePublishNow}
+									disabled={!preflight.ready_to_publish || publishingNow || convertingJpeg}
+									class="btn-cobalt w-full justify-center text-xs"
+								>
+									<Send class="h-3.5 w-3.5" />
+									{publishingNow ? 'Mempublikasikan ke Instagram...' : 'Publish ke Instagram'}
+								</button>
+							{:else if detail.status !== 'published'}
+								<p class="text-[11px] text-center" style="color: var(--ink-muted);">
+									Ubah status ke <strong>Ready</strong> untuk mengaktifkan publish langsung.
+								</p>
+							{/if}
+						</div>
+					{:else}
+						<p class="text-xs" style="color: var(--ink-muted);">
+							Memeriksa kesiapan Instagram API with Unified Login...
+						</p>
+					{/if}
+				</section>
+
 				<InstagramPreview
 					slides={detail.slides}
 					{caption}

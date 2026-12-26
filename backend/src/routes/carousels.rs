@@ -1306,6 +1306,175 @@ pub async fn update_slide(
 }
 
 #[utoipa::path(
+    get,
+    path = "/api/v1/carousels/{id}/slides/{slide_id}/raw",
+    tag = "Slides",
+    security(("bearer_auth" = [])),
+    params(
+        ("id" = String, Path, description = "Carousel ID"),
+        ("slide_id" = String, Path, description = "Slide ID")
+    ),
+    responses(
+        (status = 200, description = "Raw slide image bytes for client-side JPEG conversion"),
+        (status = 404, description = "Slide not found")
+    )
+)]
+pub async fn get_slide_raw(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path((id, slide_id)): Path<(String, String)>,
+) -> Result<Response, AppError> {
+    principal.require_scope(ApiScope::CarouselsRead)?;
+
+    let row: Option<(String, String)> = sqlx::query_as(
+        "SELECT storage_key, mime_type FROM carousel_slides WHERE id = ? AND carousel_id = ?",
+    )
+    .bind(&slide_id)
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let (storage_key, mime_type) =
+        row.ok_or_else(|| AppError::NotFound("Slide not found".to_string()))?;
+
+    let bytes = state.storage.get_object(&storage_key).await?;
+    let content_type = HeaderValue::from_str(&mime_type)
+        .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream"));
+
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, content_type),
+            (header::CACHE_CONTROL, HeaderValue::from_static("no-store")),
+        ],
+        bytes,
+    )
+        .into_response())
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/carousels/{id}/slides/{slide_id}/file",
+    tag = "Slides",
+    security(("bearer_auth" = [])),
+    params(
+        ("id" = String, Path, description = "Carousel ID"),
+        ("slide_id" = String, Path, description = "Slide ID")
+    ),
+    request_body(content = String, content_type = "multipart/form-data", description = "Multipart upload with `file` or `slide` image field"),
+    responses(
+        (status = 200, description = "Slide image replaced preserving position and alt_text", body = CarouselDetailDto),
+        (status = 400, description = "Invalid image payload"),
+        (status = 404, description = "Slide not found")
+    )
+)]
+pub async fn replace_slide_file(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path((id, slide_id)): Path<(String, String)>,
+    mut multipart: Multipart,
+) -> Result<Json<CarouselDetailDto>, AppError> {
+    principal.require_scope(ApiScope::CarouselsWrite)?;
+
+    let existing: Option<(String, String)> = sqlx::query_as(
+        "SELECT storage_key, filename FROM carousel_slides WHERE id = ? AND carousel_id = ?",
+    )
+    .bind(&slide_id)
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let (old_storage_key, old_filename) =
+        existing.ok_or_else(|| AppError::NotFound("Slide not found".to_string()))?;
+
+    let mut replacement: Option<(String, Vec<u8>)> = None;
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("Failed to read multipart field: {e}")))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        if matches!(name.as_str(), "file" | "slide" | "slides") {
+            let fallback = old_filename.clone();
+            let filename = sanitize_filename(field.file_name(), &fallback);
+            let data = field
+                .bytes()
+                .await
+                .map_err(|e| AppError::BadRequest(format!("Failed reading slide bytes: {e}")))?
+                .to_vec();
+            replacement = Some((filename, data));
+            break;
+        }
+    }
+
+    let (new_filename, bytes) = replacement.ok_or_else(|| {
+        AppError::BadRequest("Multipart field 'file' or 'slide' is required".to_string())
+    })?;
+    let meta = validate_image_bytes(&bytes, state.config.max_slide_bytes)?;
+
+    let new_object_id = Uuid::now_v7().to_string();
+    let new_storage_key = format!("carousels/{id}/{new_object_id}.{}", meta.ext);
+    state
+        .storage
+        .put_object(&new_storage_key, bytes, meta.mime_type)
+        .await?;
+
+    let now = Utc::now().to_rfc3339();
+    let (actor_type, actor_id, actor_label) = principal.actor_tuple();
+
+    let mut tx = state.pool.begin().await?;
+    let update_res = sqlx::query(
+        "UPDATE carousel_slides SET storage_key = ?, filename = ?, mime_type = ?, \
+         size_bytes = ?, width = ?, height = ? WHERE id = ? AND carousel_id = ?",
+    )
+    .bind(&new_storage_key)
+    .bind(&new_filename)
+    .bind(meta.mime_type)
+    .bind(meta.size_bytes)
+    .bind(meta.width)
+    .bind(meta.height)
+    .bind(&slide_id)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await;
+
+    if let Err(err) = update_res {
+        let _ = state.storage.delete_object(&new_storage_key).await;
+        return Err(err.into());
+    }
+
+    sqlx::query("UPDATE carousels SET updated_at = ? WHERE id = ?")
+        .bind(&now)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+
+    record_activity(
+        &mut *tx,
+        &id,
+        actor_type,
+        &actor_id,
+        &actor_label,
+        "slide_replaced",
+        json!({
+            "slide_id": slide_id,
+            "previous_filename": old_filename,
+            "filename": new_filename,
+            "mime_type": meta.mime_type
+        }),
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    if old_storage_key != new_storage_key {
+        let _ = state.storage.delete_object(&old_storage_key).await;
+    }
+
+    Ok(Json(fetch_carousel_detail(&state, &id).await?))
+}
+
+#[utoipa::path(
     put,
     path = "/api/v1/carousels/{id}/slides/reorder",
     tag = "Slides",

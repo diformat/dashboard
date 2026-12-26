@@ -146,13 +146,18 @@ export const ORDER_STATUS_META: Record<
 
 export const GATE_TYPE_META: Record<
 	string,
-	{ label: string; badge: string; team: 'Workers' | 'Researcher' | 'Designer' }
+	{ label: string; badge: string; team: 'Workers' | 'Researcher' | 'Designer' | 'Marketing' }
 > = {
 	order_quote: { label: 'Estimasi & Panduan', badge: 'WORKERS · QUOTE', team: 'Workers' },
 	order_outline: { label: 'Izin Outline (.docx)', badge: 'WORKERS · OUTLINE', team: 'Workers' },
 	order_qa: { label: 'Laporan Audit QA', badge: 'WORKERS · QA', team: 'Workers' },
 	research_idea: { label: 'Setoran Ide Riset', badge: 'RESEARCHER', team: 'Researcher' },
-	carousel_publish: { label: 'Setoran Carousel IG', badge: 'DESIGNER', team: 'Designer' }
+	carousel_publish: { label: 'Setoran Carousel IG', badge: 'DESIGNER', team: 'Designer' },
+	marketing_weekly_report: {
+		label: 'Laporan Mingguan Marketing',
+		badge: 'MARKETING · WEEKLY',
+		team: 'Marketing'
+	}
 };
 
 export function formatReporterName(createdBy: string, gateType?: string): string {
@@ -166,6 +171,12 @@ export function formatReporterName(createdBy: string, gateType?: string): string
 	}
 	if (lower === 'agent:qa' || (gateType === 'order_qa' && lower.startsWith('agent:'))) {
 		return 'Workers · QA Reviewer';
+	}
+	if (
+		lower === 'agent:marketing-weekly' ||
+		(gateType === 'marketing_weekly_report' && lower.startsWith('agent:'))
+	) {
+		return 'Marketing · Analis Mingguan';
 	}
 	if (
 		lower === 'agent:flywheel-anonymizer' ||
@@ -188,6 +199,7 @@ export function formatReporterName(createdBy: string, gateType?: string): string
 export function permissionEntityHref(entityType: string, entityId: string): string {
 	if (entityType === 'order') return `/orders/${entityId}`;
 	if (entityType === 'carousel') return `/carousels/${entityId}`;
+	if (entityType === 'marketing_report') return `/marketing?report=${encodeURIComponent(entityId)}`;
 	return '/research';
 }
 

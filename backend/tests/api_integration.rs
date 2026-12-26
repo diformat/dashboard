@@ -113,6 +113,8 @@ async fn setup_test_app() -> (Router, AppState, tempfile::TempDir) {
         llm_api_key: None,
         llm_model: "gpt-4o-mini".to_string(),
         public_intake_rate_limit_per_hour: 20,
+        meta_instagram: Default::default(),
+        marketing_schedule: Default::default(),
     });
 
     let pool = init_db(&config).await.unwrap();

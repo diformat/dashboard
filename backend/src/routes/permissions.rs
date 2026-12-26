@@ -169,10 +169,12 @@ pub async fn list_permissions(
     if let Principal::ApiKey { ref scopes, .. } = principal {
         let ok = scopes.contains(&ApiScope::OrdersRead)
             || scopes.contains(&ApiScope::ResearchRead)
-            || scopes.contains(&ApiScope::CarouselsRead);
+            || scopes.contains(&ApiScope::CarouselsRead)
+            || scopes.contains(&ApiScope::MarketingRead);
         if !ok {
             return Err(AppError::Forbidden(
-                "API key needs orders:read, research:read, or carousels:read scope".to_string(),
+                "API key needs orders:read, research:read, carousels:read, or marketing:read scope"
+                    .to_string(),
             ));
         }
     }
@@ -396,6 +398,34 @@ pub async fn decide_permission(
                 json!({ "from": "in_review", "to": next_carousel_status, "via": "inbox_permission", "note": decision_note }),
             )
             .await?;
+        }
+        PermissionGateType::MarketingWeeklyReport => {
+            if approve {
+                sqlx::query(
+                    "UPDATE marketing_weekly_reports \
+                     SET status = 'acknowledged', executive_note = COALESCE(?, executive_note), \
+                         acknowledged_by = ?, acknowledged_at = ?, updated_at = ? \
+                     WHERE id = ?",
+                )
+                .bind(&decision_note)
+                .bind(&actor_label)
+                .bind(&now)
+                .bind(&now)
+                .bind(&row.entity_id)
+                .execute(&mut *tx)
+                .await?;
+            } else {
+                sqlx::query(
+                    "UPDATE marketing_weekly_reports \
+                     SET status = 'revision_requested', executive_note = COALESCE(?, executive_note), updated_at = ? \
+                     WHERE id = ?",
+                )
+                .bind(&decision_note)
+                .bind(&now)
+                .bind(&row.entity_id)
+                .execute(&mut *tx)
+                .await?;
+            }
         }
     }
 

@@ -377,8 +377,12 @@ pub async fn collect_weekly_metrics(
 
         if let Some((ig_id, enc_tok)) = active_ig {
             if let Ok(access_token) = decrypt_token(&state.config, &enc_tok) {
+                let effective_meta_cfg = crate::instagram::load_effective_meta_config(state)
+                    .await
+                    .map(|(cfg, _)| cfg)
+                    .unwrap_or_else(|_| state.config.meta_instagram.clone());
                 match fetch_weekly_media_insights(
-                    &state.config.meta_instagram,
+                    &effective_meta_cfg,
                     &ig_id,
                     &access_token,
                     period_start,

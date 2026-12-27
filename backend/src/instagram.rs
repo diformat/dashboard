@@ -6,6 +6,7 @@ use base64::{
 };
 use chrono::{DateTime, Duration, Utc};
 use hmac::{Hmac, Mac};
+use rand::{distributions::Alphanumeric, Rng};
 use reqwest::Client;
 use ring::{
     aead::{Aad, LessSafeKey, Nonce, UnboundKey, AES_256_GCM, NONCE_LEN},
@@ -22,6 +23,7 @@ use crate::{
         InstagramConfigSummary, InstagramPreflightResponse, InstagramPreflightSlideIssue,
         InstagramQuotaDto, SlideDto,
     },
+    AppState,
 };
 
 type HmacSha256 = Hmac<Sha256>;
@@ -121,7 +123,133 @@ pub struct ActiveConnectionSnapshot {
     pub status: String,
 }
 
-pub fn config_summary(cfg: &MetaInstagramConfig) -> InstagramConfigSummary {
+#[derive(sqlx::FromRow)]
+pub struct InstagramSettingsRow {
+    pub app_id: Option<String>,
+    pub app_secret_enc: Option<String>,
+    pub unified_login_config_id: Option<String>,
+    pub oauth_redirect_uri: Option<String>,
+    pub webhook_verify_token: Option<String>,
+    pub frontend_base_url: Option<String>,
+    #[allow(dead_code)]
+    pub updated_by: Option<String>,
+    #[allow(dead_code)]
+    pub updated_at: String,
+}
+
+pub fn generate_webhook_verify_token() -> String {
+    let suffix: String = rand::thread_rng()
+        .sample_iter(&Alphanumeric)
+        .take(32)
+        .map(char::from)
+        .collect();
+    format!("dfmt_wh_{suffix}")
+}
+
+/// Loads effective Meta Unified Login config by overlaying non-empty values stored in
+/// SQLite `instagram_settings` on top of environment defaults.
+pub async fn load_effective_meta_config(
+    state: &AppState,
+) -> Result<(MetaInstagramConfig, bool), AppError> {
+    let mut cfg = state.config.meta_instagram.clone();
+    let mut has_db_overrides = false;
+
+    let row: Option<InstagramSettingsRow> = sqlx::query_as(
+        "SELECT app_id, app_secret_enc, unified_login_config_id, oauth_redirect_uri, \
+         webhook_verify_token, frontend_base_url, updated_by, updated_at \
+         FROM instagram_settings WHERE id = 1",
+    )
+    .fetch_optional(&state.pool)
+    .await?;
+
+    if let Some(r) = row {
+        if let Some(v) = r
+            .app_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cfg.app_id = Some(v);
+            has_db_overrides = true;
+        }
+        if let Some(ref enc) = r.app_secret_enc.filter(|s| !s.trim().is_empty()) {
+            let secret = decrypt_token(&state.config, enc)?;
+            if !secret.trim().is_empty() {
+                cfg.app_secret = Some(secret);
+                has_db_overrides = true;
+            }
+        }
+        if let Some(v) = r
+            .unified_login_config_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cfg.unified_login_config_id = Some(v);
+            has_db_overrides = true;
+        }
+        if let Some(v) = r
+            .oauth_redirect_uri
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cfg.oauth_redirect_uri = Some(v);
+            has_db_overrides = true;
+        }
+        if let Some(v) = r
+            .webhook_verify_token
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cfg.webhook_verify_token = Some(v);
+            has_db_overrides = true;
+        }
+        if let Some(v) = r
+            .frontend_base_url
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+        {
+            cfg.frontend_base_url = Some(v);
+            has_db_overrides = true;
+        }
+    }
+
+    Ok((cfg, has_db_overrides))
+}
+
+/// Ensures a webhook verify token exists (either from `.env` or auto-generated in SQLite)
+/// so admins can copy it directly from `/integrations/instagram` into Meta App Dashboard.
+pub async fn ensure_webhook_verify_token(
+    state: &AppState,
+    actor: &str,
+) -> Result<(MetaInstagramConfig, bool), AppError> {
+    let (cfg, has_db_overrides) = load_effective_meta_config(state).await?;
+    if cfg.webhook_verify_token.is_some() {
+        return Ok((cfg, has_db_overrides));
+    }
+
+    let generated = generate_webhook_verify_token();
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO instagram_settings (id, webhook_verify_token, updated_by, updated_at) \
+         VALUES (1, ?, ?, ?) \
+         ON CONFLICT(id) DO UPDATE SET \
+         webhook_verify_token = COALESCE(NULLIF(TRIM(webhook_verify_token), ''), excluded.webhook_verify_token), \
+         updated_by = excluded.updated_by, \
+         updated_at = excluded.updated_at",
+    )
+    .bind(&generated)
+    .bind(actor)
+    .bind(&now)
+    .execute(&state.pool)
+    .await?;
+
+    load_effective_meta_config(state).await
+}
+
+pub fn config_summary(
+    cfg: &MetaInstagramConfig,
+    include_admin_values: bool,
+    has_db_overrides: bool,
+) -> InstagramConfigSummary {
     let mut missing = Vec::new();
     if cfg.app_id.is_none() {
         missing.push("META_APP_ID".to_string());
@@ -149,6 +277,22 @@ pub fn config_summary(cfg: &MetaInstagramConfig) -> InstagramConfigSummary {
         has_app_secret: cfg.app_secret.is_some(),
         has_config_id: cfg.unified_login_config_id.is_some(),
         has_webhook_verify_token: cfg.webhook_verify_token.is_some(),
+        app_id: if include_admin_values {
+            cfg.app_id.clone()
+        } else {
+            None
+        },
+        unified_login_config_id: if include_admin_values {
+            cfg.unified_login_config_id.clone()
+        } else {
+            None
+        },
+        webhook_verify_token: if include_admin_values {
+            cfg.webhook_verify_token.clone()
+        } else {
+            None
+        },
+        has_db_overrides,
         oauth_redirect_uri: cfg.oauth_redirect_uri.clone(),
         configured_permissions: cfg.configured_permissions.clone(),
         allow_insecure_media_urls: cfg.allow_insecure_media_urls,
@@ -1670,5 +1814,15 @@ mod tests {
             Some("1234567890")
         );
         assert!(parse_and_verify_signed_request("wrong-secret", &signed).is_err());
+    }
+
+    #[test]
+    fn webhook_verify_token_generation_format() {
+        let tok1 = generate_webhook_verify_token();
+        let tok2 = generate_webhook_verify_token();
+        assert!(tok1.starts_with("dfmt_wh_"));
+        assert_eq!(tok1.len(), 40);
+        assert!(tok1[8..].chars().all(|c| c.is_ascii_alphanumeric()));
+        assert_ne!(tok1, tok2);
     }
 }

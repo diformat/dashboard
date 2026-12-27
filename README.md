@@ -255,8 +255,8 @@ Sejak **Oktober–Desember 2026**, Meta menutup **Instagram API with Instagram L
 1. Buat Meta App yang dimiliki **Business Portfolio** dengan use case **Manage messaging & content on Instagram**.
 2. Buka **Customize → API setup with Unified login**, lalu buat konfigurasi Facebook Login for Business berlabel **Instagram Login Compatible**.
 3. Pilih tipe token **System-user access token** dan aktifkan izin minimal `instagram_basic` serta `instagram_content_publish`.
-4. Salin **OAuth Redirect URI**, **Webhook Callback URL**, **Deauthorize**, dan **Data Deletion Callback URL** langsung dari halaman **`/integrations/instagram`** di dashboard.
-5. Isi `META_APP_ID`, `META_APP_SECRET`, `META_UNIFIED_LOGIN_CONFIG_ID`, `META_OAUTH_REDIRECT_URI`, dan `META_WEBHOOK_VERIFY_TOKEN` di `backend/.env` lalu restart server.
+4. Salin **OAuth Redirect URI**, **Webhook Callback URL**, **Webhook Verify Token** (otomatis dibuat & bisa di-regenerate), **Deauthorize**, dan **Data Deletion Callback URL** langsung dari halaman **`/integrations/instagram`** di dashboard.
+5. Simpan `META_APP_ID`, `META_APP_SECRET` *(dienkripsi AES-256-GCM di SQLite)*, `META_UNIFIED_LOGIN_CONFIG_ID`, `META_OAUTH_REDIRECT_URI`, serta `FRONTEND_BASE_URL` langsung melalui form pengaturan di **`/integrations/instagram`** (aktif tanpa restart, override `.env`) — atau isi manual di `backend/.env`.
 6. Selama masih Development Mode, undang akun IG profesional sebagai **Instagram Tester** (atau gunakan fitur **Mode Developer: Hubungkan via System-User Token** di halaman Instagram dashboard).
 
 ---

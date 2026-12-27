@@ -1052,9 +1052,25 @@ pub struct InstagramConfigSummary {
     pub has_app_secret: bool,
     pub has_config_id: bool,
     pub has_webhook_verify_token: bool,
+    pub app_id: Option<String>,
+    pub unified_login_config_id: Option<String>,
+    pub webhook_verify_token: Option<String>,
+    pub has_db_overrides: bool,
     pub oauth_redirect_uri: Option<String>,
     pub configured_permissions: Vec<String>,
     pub allow_insecure_media_urls: bool,
+    pub frontend_base_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct UpdateInstagramConfigRequest {
+    pub app_id: Option<String>,
+    pub app_secret: Option<String>,
+    pub clear_app_secret: Option<bool>,
+    pub unified_login_config_id: Option<String>,
+    pub oauth_redirect_uri: Option<String>,
+    pub webhook_verify_token: Option<String>,
+    pub regenerate_webhook_verify_token: Option<bool>,
     pub frontend_base_url: Option<String>,
 }
 

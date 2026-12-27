@@ -16,22 +16,25 @@ use uuid::Uuid;
 
 use crate::{
     auth::Principal,
+    config::MetaInstagramConfig,
     db::record_activity,
     error::AppError,
     instagram::{
         build_unified_login_url, compose_instagram_caption, config_summary, decrypt_token,
-        discover_accounts_for_token, encrypt_token, evaluate_preflight, exchange_code_for_token,
-        fetch_publishing_limit, fetch_single_account_profile, hash_identifier,
-        parse_and_verify_signed_request, publish_to_instagram, subscribe_account_webhooks,
-        verify_webhook_signature, ActiveConnectionSnapshot, DiscoveredAccount, DiscoveredIdentity,
-        MetaErrorKind,
+        discover_accounts_for_token, encrypt_token, ensure_webhook_verify_token,
+        evaluate_preflight, exchange_code_for_token, fetch_publishing_limit,
+        fetch_single_account_profile, generate_webhook_verify_token, hash_identifier,
+        load_effective_meta_config, parse_and_verify_signed_request, publish_to_instagram,
+        subscribe_account_webhooks, verify_webhook_signature, ActiveConnectionSnapshot,
+        DiscoveredAccount, DiscoveredIdentity, InstagramSettingsRow, MetaErrorKind,
     },
     models::{
-        ApiScope, CarouselDetailDto, InstagramConnectionDto, InstagramPreflightResponse,
-        InstagramQuotaDto, InstagramStatusQuery, InstagramStatusResponse, InstagramWebhookEventDto,
-        ManualConnectInstagramRequest, ManualConnectInstagramResponse, MetaDataDeletionResponse,
-        MetaDataDeletionStatusResponse, PublishCarouselNowRequest, SelectInstagramAccountRequest,
-        StartInstagramOAuthRequest, StartInstagramOAuthResponse, SubscribeWebhooksRequest,
+        ApiScope, CarouselDetailDto, InstagramConfigSummary, InstagramConnectionDto,
+        InstagramPreflightResponse, InstagramQuotaDto, InstagramStatusQuery,
+        InstagramStatusResponse, InstagramWebhookEventDto, ManualConnectInstagramRequest,
+        ManualConnectInstagramResponse, MetaDataDeletionResponse, MetaDataDeletionStatusResponse,
+        PublishCarouselNowRequest, SelectInstagramAccountRequest, StartInstagramOAuthRequest,
+        StartInstagramOAuthResponse, SubscribeWebhooksRequest, UpdateInstagramConfigRequest,
     },
     routes::carousels::fetch_carousel_detail_pub,
     AppState,
@@ -118,10 +121,8 @@ fn row_to_dto(row: ConnectionRow) -> InstagramConnectionDto {
     }
 }
 
-fn default_frontend_return_url(state: &AppState) -> String {
-    let base = state
-        .config
-        .meta_instagram
+fn default_frontend_return_url(state: &AppState, meta_cfg: &MetaInstagramConfig) -> String {
+    let base = meta_cfg
         .frontend_base_url
         .as_deref()
         .or_else(|| {
@@ -137,9 +138,13 @@ fn default_frontend_return_url(state: &AppState) -> String {
     format!("{base}/integrations/instagram")
 }
 
-fn validate_return_url(state: &AppState, raw: Option<&str>) -> Result<String, AppError> {
+fn validate_return_url(
+    state: &AppState,
+    meta_cfg: &MetaInstagramConfig,
+    raw: Option<&str>,
+) -> Result<String, AppError> {
     let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(default_frontend_return_url(state));
+        return Ok(default_frontend_return_url(state, meta_cfg));
     };
 
     let parsed = Url::parse(trimmed)
@@ -152,7 +157,7 @@ fn validate_return_url(state: &AppState, raw: Option<&str>) -> Result<String, Ap
 
     let origin = parsed.origin().ascii_serialization();
     let mut allowed: Vec<String> = state.config.cors_allowed_origins.clone();
-    if let Some(ref fe) = state.config.meta_instagram.frontend_base_url {
+    if let Some(ref fe) = meta_cfg.frontend_base_url {
         if let Ok(fe_url) = Url::parse(fe) {
             allowed.push(fe_url.origin().ascii_serialization());
         }
@@ -412,6 +417,13 @@ pub async fn get_instagram_status(
     Query(query): Query<InstagramStatusQuery>,
 ) -> Result<Json<InstagramStatusResponse>, AppError> {
     require_read_or_publish(&principal)?;
+    let is_admin = matches!(principal, Principal::Admin { .. });
+    let (_, _, actor_label) = principal.actor_tuple();
+    let (meta_cfg, has_db_overrides) = if is_admin {
+        ensure_webhook_verify_token(&state, &actor_label).await?
+    } else {
+        load_effective_meta_config(&state).await?
+    };
 
     let rows = load_connections(&state).await?;
     let active_row = rows.iter().find(|r| r.is_active != 0);
@@ -424,24 +436,22 @@ pub async fn get_instagram_status(
         if let Some(active) = active_row {
             if active.status == "active" {
                 match decrypt_token(&state.config, &active.access_token_enc) {
-                    Ok(token) => match fetch_publishing_limit(
-                        &state.config.meta_instagram,
-                        &active.ig_account_id,
-                        &token,
-                    )
-                    .await
-                    {
-                        Ok(q) => quota = Some(q),
-                        Err(err) => {
-                            let msg = err.to_string();
-                            if err.kind == MetaErrorKind::TokenInvalid {
-                                let _ =
-                                    mark_connection_reconnect_required(&state, &active.id, &msg)
-                                        .await;
+                    Ok(token) => {
+                        match fetch_publishing_limit(&meta_cfg, &active.ig_account_id, &token).await
+                        {
+                            Ok(q) => quota = Some(q),
+                            Err(err) => {
+                                let msg = err.to_string();
+                                if err.kind == MetaErrorKind::TokenInvalid {
+                                    let _ = mark_connection_reconnect_required(
+                                        &state, &active.id, &msg,
+                                    )
+                                    .await;
+                                }
+                                quota_error = Some(msg);
                             }
-                            quota_error = Some(msg);
                         }
-                    },
+                    }
                     Err(err) => quota_error = Some(err.to_string()),
                 }
             } else {
@@ -480,13 +490,175 @@ pub async fn get_instagram_status(
     };
 
     Ok(Json(InstagramStatusResponse {
-        config: config_summary(&state.config.meta_instagram),
+        config: config_summary(&meta_cfg, is_admin, has_db_overrides),
         connections: final_rows.into_iter().map(row_to_dto).collect(),
         active_connection_id,
         quota,
         quota_error,
         recent_webhook_events,
     }))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/integrations/instagram/config",
+    tag = "Instagram Unified Login",
+    security(("bearer_auth" = [])),
+    request_body = UpdateInstagramConfigRequest,
+    responses(
+        (status = 200, description = "Meta Unified Login and webhook configuration saved to SQLite", body = InstagramConfigSummary),
+        (status = 400, description = "Invalid URL or webhook verify token"),
+        (status = 403, description = "Admin required")
+    )
+)]
+pub async fn update_instagram_config(
+    State(state): State<AppState>,
+    principal: Principal,
+    Json(payload): Json<UpdateInstagramConfigRequest>,
+) -> Result<Json<InstagramConfigSummary>, AppError> {
+    principal.require_admin()?;
+    let (_, _, actor_label) = principal.actor_tuple();
+
+    if let Some(ref raw_redirect) = payload.oauth_redirect_uri {
+        let trimmed = raw_redirect.trim();
+        if !trimmed.is_empty() {
+            let parsed = Url::parse(trimmed).map_err(|_| {
+                AppError::BadRequest("oauth_redirect_uri bukan URL yang valid".to_string())
+            })?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(AppError::BadRequest(
+                    "oauth_redirect_uri harus menggunakan skema http atau https".to_string(),
+                ));
+            }
+        }
+    }
+
+    if let Some(ref raw_fe) = payload.frontend_base_url {
+        let trimmed = raw_fe.trim();
+        if !trimmed.is_empty() {
+            let parsed = Url::parse(trimmed).map_err(|_| {
+                AppError::BadRequest("frontend_base_url bukan URL yang valid".to_string())
+            })?;
+            if !matches!(parsed.scheme(), "http" | "https") {
+                return Err(AppError::BadRequest(
+                    "frontend_base_url harus menggunakan skema http atau https".to_string(),
+                ));
+            }
+        }
+    }
+
+    if let Some(ref raw_tok) = payload.webhook_verify_token {
+        let trimmed = raw_tok.trim();
+        if !trimmed.is_empty() {
+            if trimmed.len() > 256 {
+                return Err(AppError::BadRequest(
+                    "webhook_verify_token maksimal 256 karakter".to_string(),
+                ));
+            }
+            if trimmed
+                .chars()
+                .any(|c| c.is_control() || c.is_ascii_whitespace())
+            {
+                return Err(AppError::BadRequest(
+                    "webhook_verify_token tidak boleh mengandung spasi atau karakter kontrol"
+                        .to_string(),
+                ));
+            }
+        }
+    }
+
+    let existing: Option<InstagramSettingsRow> = sqlx::query_as(
+        "SELECT app_id, app_secret_enc, unified_login_config_id, oauth_redirect_uri, \
+         webhook_verify_token, frontend_base_url, updated_by, updated_at \
+         FROM instagram_settings WHERE id = 1",
+    )
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let merge_opt_text =
+        |incoming: Option<String>, current: Option<String>, strip_slash: bool| match incoming {
+            None => current,
+            Some(s) => {
+                let t = s.trim();
+                let t = if strip_slash {
+                    t.trim_end_matches('/')
+                } else {
+                    t
+                };
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(t.to_string())
+                }
+            }
+        };
+
+    let (cur_app_id, cur_secret_enc, cur_cfg_id, cur_redirect, cur_verify_tok, cur_fe_base) =
+        match existing {
+            Some(r) => (
+                r.app_id,
+                r.app_secret_enc,
+                r.unified_login_config_id,
+                r.oauth_redirect_uri,
+                r.webhook_verify_token,
+                r.frontend_base_url,
+            ),
+            None => (None, None, None, None, None, None),
+        };
+
+    let next_app_id = merge_opt_text(payload.app_id, cur_app_id, false);
+    let next_cfg_id = merge_opt_text(payload.unified_login_config_id, cur_cfg_id, false);
+    let next_redirect = merge_opt_text(payload.oauth_redirect_uri, cur_redirect, false);
+    let next_fe_base = merge_opt_text(payload.frontend_base_url, cur_fe_base, true);
+
+    let next_secret_enc = if payload.clear_app_secret.unwrap_or(false) {
+        None
+    } else if let Some(raw_secret) = payload
+        .app_secret
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(encrypt_token(&state.config, raw_secret)?)
+    } else {
+        cur_secret_enc
+    };
+
+    let next_verify_tok = if payload.regenerate_webhook_verify_token.unwrap_or(false) {
+        Some(generate_webhook_verify_token())
+    } else {
+        merge_opt_text(payload.webhook_verify_token, cur_verify_tok, false)
+    };
+
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO instagram_settings \
+         (id, app_id, app_secret_enc, unified_login_config_id, oauth_redirect_uri, \
+          webhook_verify_token, frontend_base_url, updated_by, updated_at) \
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(id) DO UPDATE SET \
+          app_id = excluded.app_id, \
+          app_secret_enc = excluded.app_secret_enc, \
+          unified_login_config_id = excluded.unified_login_config_id, \
+          oauth_redirect_uri = excluded.oauth_redirect_uri, \
+          webhook_verify_token = excluded.webhook_verify_token, \
+          frontend_base_url = excluded.frontend_base_url, \
+          updated_by = excluded.updated_by, \
+          updated_at = excluded.updated_at",
+    )
+    .bind(&next_app_id)
+    .bind(&next_secret_enc)
+    .bind(&next_cfg_id)
+    .bind(&next_redirect)
+    .bind(&next_verify_tok)
+    .bind(&next_fe_base)
+    .bind(&actor_label)
+    .bind(&now)
+    .execute(&state.pool)
+    .await?;
+
+    let (meta_cfg, has_db_overrides) = load_effective_meta_config(&state).await?;
+    Ok(Json(config_summary(&meta_cfg, true, has_db_overrides)))
 }
 
 #[utoipa::path(
@@ -510,8 +682,9 @@ pub async fn start_instagram_oauth(
         return Err(AppError::Forbidden("Admin required".to_string()));
     };
 
+    let (meta_cfg, _) = load_effective_meta_config(&state).await?;
     let req = body.map(|Json(b)| b).unwrap_or_default();
-    let return_url = validate_return_url(&state, req.return_url.as_deref())?;
+    let return_url = validate_return_url(&state, &meta_cfg, req.return_url.as_deref())?;
     let rerequest = req.rerequest.unwrap_or(false);
 
     let oauth_state: String = rand::thread_rng()
@@ -520,8 +693,7 @@ pub async fn start_instagram_oauth(
         .map(char::from)
         .collect();
 
-    let authorization_url =
-        build_unified_login_url(&state.config.meta_instagram, &oauth_state, true, rerequest)?;
+    let authorization_url = build_unified_login_url(&meta_cfg, &oauth_state, true, rerequest)?;
 
     let now_dt = Utc::now();
     let now = now_dt.to_rfc3339();
@@ -574,7 +746,11 @@ pub async fn instagram_oauth_callback(
     State(state): State<AppState>,
     Query(query): Query<OAuthCallbackQuery>,
 ) -> Response {
-    let fallback_return = default_frontend_return_url(&state);
+    let meta_cfg = load_effective_meta_config(&state)
+        .await
+        .map(|(cfg, _)| cfg)
+        .unwrap_or_else(|_| state.config.meta_instagram.clone());
+    let fallback_return = default_frontend_return_url(&state, &meta_cfg);
 
     let Some(csrf_state) = query.state.as_deref().filter(|s| !s.trim().is_empty()) else {
         return build_callback_redirect(
@@ -643,7 +819,7 @@ pub async fn instagram_oauth_callback(
         );
     };
 
-    let exchanged = match exchange_code_for_token(&state.config.meta_instagram, code).await {
+    let exchanged = match exchange_code_for_token(&meta_cfg, code).await {
         Ok(tok) => tok,
         Err(err) => {
             tracing::warn!(error = %err, "Meta Unified Login code exchange failed");
@@ -651,12 +827,7 @@ pub async fn instagram_oauth_callback(
         }
     };
 
-    let identity = match discover_accounts_for_token(
-        &state.config.meta_instagram,
-        &exchanged.access_token,
-    )
-    .await
-    {
+    let identity = match discover_accounts_for_token(&meta_cfg, &exchanged.access_token).await {
         Ok(id) => id,
         Err(err) => {
             tracing::warn!(code = ?err.code, subcode = ?err.subcode, "Unified Login account discovery failed");
@@ -684,11 +855,7 @@ pub async fn instagram_oauth_callback(
         }
     };
     let expires_iso = exchanged.expires_at.map(|dt| dt.to_rfc3339());
-    let config_id = state
-        .config
-        .meta_instagram
-        .unified_login_config_id
-        .as_deref();
+    let config_id = meta_cfg.unified_login_config_id.as_deref();
     let connected_by = format!("admin:{admin_user_id}");
 
     let (_conns, _active_id, needs_selection) = match upsert_discovered_connections(
@@ -761,7 +928,8 @@ pub async fn manual_connect_instagram(
         ));
     }
 
-    let identity = discover_accounts_for_token(&state.config.meta_instagram, token)
+    let (meta_cfg, _) = load_effective_meta_config(&state).await?;
+    let identity = discover_accounts_for_token(&meta_cfg, token)
         .await
         .map_err(AppError::from)?;
 
@@ -777,11 +945,7 @@ pub async fn manual_connect_instagram(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .or(state
-            .config
-            .meta_instagram
-            .unified_login_config_id
-            .as_deref());
+        .or(meta_cfg.unified_login_config_id.as_deref());
 
     let (connections, active_connection_id, _) = upsert_discovered_connections(
         &state,
@@ -860,17 +1024,13 @@ pub async fn verify_instagram_connection(
 ) -> Result<Json<InstagramStatusResponse>, AppError> {
     principal.require_admin()?;
 
+    let (meta_cfg, has_db_overrides) = load_effective_meta_config(&state).await?;
     let conn = load_connection_by_id(&state, &id).await?;
     let token = decrypt_token(&state.config, &conn.access_token_enc)?;
     let now = Utc::now().to_rfc3339();
 
-    let profile: DiscoveredAccount = match fetch_single_account_profile(
-        &state.config.meta_instagram,
-        &conn.ig_account_id,
-        &token,
-    )
-    .await
-    {
+    let profile_res = fetch_single_account_profile(&meta_cfg, &conn.ig_account_id, &token).await;
+    let profile: DiscoveredAccount = match profile_res {
         Ok(p) => p,
         Err(err) => {
             let msg = err.to_string();
@@ -891,9 +1051,7 @@ pub async fn verify_instagram_connection(
     };
 
     let (quota, quota_error) =
-        match fetch_publishing_limit(&state.config.meta_instagram, &conn.ig_account_id, &token)
-            .await
-        {
+        match fetch_publishing_limit(&meta_cfg, &conn.ig_account_id, &token).await {
             Ok(q) => (Some(q), None),
             Err(err) => (None, Some(err.to_string())),
         };
@@ -927,7 +1085,7 @@ pub async fn verify_instagram_connection(
     .await?;
 
     Ok(Json(InstagramStatusResponse {
-        config: config_summary(&state.config.meta_instagram),
+        config: config_summary(&meta_cfg, true, has_db_overrides),
         connections: rows.into_iter().map(row_to_dto).collect(),
         active_connection_id,
         quota,
@@ -978,23 +1136,20 @@ pub async fn subscribe_instagram_webhooks(
                 .collect()
         });
 
-    let subscribed = match subscribe_account_webhooks(
-        &state.config.meta_instagram,
-        &conn.ig_account_id,
-        &token,
-        &requested_fields,
-    )
-    .await
-    {
-        Ok(fields) => fields,
-        Err(err) => {
-            if err.kind == MetaErrorKind::TokenInvalid {
-                let _ =
-                    mark_connection_reconnect_required(&state, &conn.id, &err.to_string()).await;
+    let (meta_cfg, _) = load_effective_meta_config(&state).await?;
+    let subscribed =
+        match subscribe_account_webhooks(&meta_cfg, &conn.ig_account_id, &token, &requested_fields)
+            .await
+        {
+            Ok(fields) => fields,
+            Err(err) => {
+                if err.kind == MetaErrorKind::TokenInvalid {
+                    let _ = mark_connection_reconnect_required(&state, &conn.id, &err.to_string())
+                        .await;
+                }
+                return Err(err.into());
             }
-            return Err(err.into());
-        }
-    };
+        };
 
     let now = Utc::now().to_rfc3339();
     let fields_json = serde_json::to_string(&subscribed).unwrap_or_else(|_| "[]".to_string());
@@ -1089,8 +1244,9 @@ pub async fn carousel_instagram_preflight(
             status: r.status,
         });
 
+    let (meta_cfg, _) = load_effective_meta_config(&state).await?;
     let report = evaluate_preflight(
-        &state.config.meta_instagram,
+        &meta_cfg,
         active_snap.as_ref(),
         &detail.carousel.slides,
         &detail.carousel.caption,
@@ -1121,6 +1277,7 @@ pub async fn publish_carousel_now(
     principal.require_scope(ApiScope::CarouselsPublish)?;
     let opts = body.map(|Json(b)| b).unwrap_or_default();
 
+    let (meta_cfg, _) = load_effective_meta_config(&state).await?;
     let detail = fetch_carousel_detail_pub(&state, &id).await?;
     let active_conn = load_active_connection(&state).await?.ok_or_else(|| {
         AppError::BadRequest(
@@ -1137,7 +1294,7 @@ pub async fn publish_carousel_now(
 
     // Run preflight BEFORE taking publishing lock so fixable issues do not dirty carousel status.
     let preflight = evaluate_preflight(
-        &state.config.meta_instagram,
+        &meta_cfg,
         Some(&active_snap),
         &detail.carousel.slides,
         &detail.carousel.caption,
@@ -1153,12 +1310,8 @@ pub async fn publish_carousel_now(
     let access_token = decrypt_token(&state.config, &active_conn.access_token_enc)?;
 
     if opts.check_quota.unwrap_or(true) {
-        if let Ok(q) = fetch_publishing_limit(
-            &state.config.meta_instagram,
-            &active_conn.ig_account_id,
-            &access_token,
-        )
-        .await
+        if let Ok(q) =
+            fetch_publishing_limit(&meta_cfg, &active_conn.ig_account_id, &access_token).await
         {
             if let Some(0) = q.remaining {
                 return Err(AppError::TooManyRequests(
@@ -1212,7 +1365,7 @@ pub async fn publish_carousel_now(
         compose_instagram_caption(&detail.carousel.caption, &detail.carousel.hashtags);
 
     match publish_to_instagram(
-        &state.config.meta_instagram,
+        &meta_cfg,
         &active_conn.ig_account_id,
         &access_token,
         &detail.carousel.slides,
@@ -1315,14 +1468,10 @@ pub async fn verify_meta_webhook(
     State(state): State<AppState>,
     Query(params): Query<HashMap<String, String>>,
 ) -> Result<Response, AppError> {
-    let expected = state
-        .config
-        .meta_instagram
-        .webhook_verify_token
-        .as_deref()
-        .ok_or_else(|| {
-            AppError::BadRequest("META_WEBHOOK_VERIFY_TOKEN belum dikonfigurasi".to_string())
-        })?;
+    let (meta_cfg, _) = load_effective_meta_config(&state).await?;
+    let expected = meta_cfg.webhook_verify_token.as_deref().ok_or_else(|| {
+        AppError::BadRequest("META_WEBHOOK_VERIFY_TOKEN belum dikonfigurasi".to_string())
+    })?;
 
     let mode = params.get("hub.mode").map(String::as_str);
     let token = params.get("hub.verify_token").map(String::as_str);
@@ -1355,9 +1504,8 @@ pub async fn receive_meta_webhook(
         .await
         .map_err(|_| AppError::BadRequest("Gagal membaca payload webhook".to_string()))?;
 
-    let app_secret = state
-        .config
-        .meta_instagram
+    let (meta_cfg, _) = load_effective_meta_config(&state).await?;
+    let app_secret = meta_cfg
         .app_secret
         .as_deref()
         .ok_or_else(|| AppError::BadRequest("META_APP_SECRET belum dikonfigurasi".to_string()))?;
@@ -1490,9 +1638,8 @@ pub async fn meta_deauthorize_callback(
         .await
         .map_err(|_| AppError::BadRequest("Gagal membaca body deauthorize".to_string()))?;
 
-    let app_secret = state
-        .config
-        .meta_instagram
+    let (meta_cfg, _) = load_effective_meta_config(&state).await?;
+    let app_secret = meta_cfg
         .app_secret
         .as_deref()
         .ok_or_else(|| AppError::BadRequest("META_APP_SECRET belum dikonfigurasi".to_string()))?;
@@ -1540,9 +1687,8 @@ pub async fn meta_data_deletion_callback(
         .await
         .map_err(|_| AppError::BadRequest("Gagal membaca body data deletion".to_string()))?;
 
-    let app_secret = state
-        .config
-        .meta_instagram
+    let (meta_cfg, _) = load_effective_meta_config(&state).await?;
+    let app_secret = meta_cfg
         .app_secret
         .as_deref()
         .ok_or_else(|| AppError::BadRequest("META_APP_SECRET belum dikonfigurasi".to_string()))?;
@@ -1582,9 +1728,7 @@ pub async fn meta_data_deletion_callback(
     .await?;
     tx.commit().await?;
 
-    let base_url = state
-        .config
-        .meta_instagram
+    let base_url = meta_cfg
         .oauth_redirect_uri
         .as_deref()
         .and_then(|u| Url::parse(u).ok())

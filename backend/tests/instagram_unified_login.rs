@@ -860,3 +860,306 @@ async fn instagram_unified_login_full_lifecycle_and_webhooks() {
     assert_eq!(ds_val["status"], "completed");
     assert_eq!(ds_val["affected_connections"], 2);
 }
+
+async fn setup_empty_meta_app() -> (Router, tempfile::TempDir) {
+    let tmp = tempfile::tempdir().unwrap();
+    let db_path = tmp.path().join("ig_empty_meta.db");
+    let uploads_dir = tmp.path().join("uploads");
+
+    let config = Arc::new(Config {
+        host: "127.0.0.1".to_string(),
+        port: 8080,
+        database_url: format!("sqlite://{}", db_path.display()),
+        jwt_secret: "test-secret-that-is-longer-than-32-bytes-ig-db-settings".to_string(),
+        jwt_ttl_hours: 24,
+        admin_username: "admin".to_string(),
+        admin_password: Some("supersecret123".to_string()),
+        cors_allowed_origins: vec!["http://localhost:5173".to_string()],
+        storage_kind: StorageKind::Local,
+        local_storage_dir: uploads_dir.to_string_lossy().to_string(),
+        public_media_base_url: "https://cdn.diformat.id".to_string(),
+        r2: None,
+        max_slide_bytes: 1024 * 1024,
+        max_slides_per_carousel: 20,
+        max_body_bytes: 10 * 1024 * 1024,
+        claim_lease_seconds: 900,
+        llm_base_url: None,
+        llm_api_key: None,
+        llm_model: "gpt-4o-mini".to_string(),
+        public_intake_rate_limit_per_hour: 20,
+        meta_instagram: MetaInstagramConfig::default(),
+        marketing_schedule: Default::default(),
+    });
+
+    let pool = init_db(&config).await.unwrap();
+    let storage = StorageClient::Local(
+        LocalStorage::new(&uploads_dir, config.public_media_base_url.clone())
+            .await
+            .unwrap(),
+    );
+    let state = AppState {
+        pool,
+        storage,
+        config,
+        intake_rate_limiter: Default::default(),
+    };
+    (build_app(state), tmp)
+}
+
+#[tokio::test]
+async fn test_instagram_db_settings_and_webhook_verify_token() {
+    let (app, _tmp) = setup_empty_meta_app().await;
+    let admin_token = login_admin(&app).await;
+
+    // 1. Fresh app with empty env: admin GET /status auto-generates dfmt_wh_* token
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/integrations/instagram/status?include_quota=false")
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let st_val: Value =
+        serde_json::from_slice(&resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(st_val["config"]["configured"], false);
+    assert_eq!(st_val["config"]["has_webhook_verify_token"], true);
+    assert_eq!(st_val["config"]["has_db_overrides"], true);
+    let auto_token = st_val["config"]["webhook_verify_token"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(auto_token.starts_with("dfmt_wh_"));
+
+    // Verify webhook handshake immediately works with auto-generated token
+    let hook_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!(
+                    "/api/v1/webhooks/meta?hub.mode=subscribe&hub.verify_token={auto_token}&hub.challenge=424242"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(hook_ok.status(), StatusCode::OK);
+    let challenge = hook_ok.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(&challenge[..], b"424242");
+
+    // 2. Non-admin API key gets redacted config values and cannot PUT /config
+    let key_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/api-keys")
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "name": "reader-key", "scopes": ["carousels:read"] }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(key_resp.status(), StatusCode::CREATED);
+    let key_val: Value =
+        serde_json::from_slice(&key_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let api_key = key_val["raw_key"].as_str().unwrap().to_string();
+
+    let reader_status = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/integrations/instagram/status?include_quota=false")
+                .header(header::AUTHORIZATION, format!("Bearer {api_key}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reader_status.status(), StatusCode::OK);
+    let rs_val: Value = serde_json::from_slice(
+        &reader_status
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes(),
+    )
+    .unwrap();
+    assert!(rs_val["config"]["webhook_verify_token"].is_null());
+    assert!(rs_val["config"]["app_id"].is_null());
+    assert!(rs_val["config"]["unified_login_config_id"].is_null());
+
+    let reader_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/integrations/instagram/config")
+                .header(header::AUTHORIZATION, format!("Bearer {api_key}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "webhook_verify_token": "should_fail" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(reader_put.status(), StatusCode::FORBIDDEN);
+
+    // 3. Admin saves full Meta config + custom webhook verify token into SQLite
+    let db_secret = "db_super_secret_meta_998877";
+    let put_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/integrations/instagram/config")
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "app_id": "9988776655",
+                        "app_secret": db_secret,
+                        "unified_login_config_id": "1122334455",
+                        "oauth_redirect_uri": "https://api.diformat.id/api/v1/integrations/instagram/oauth/callback",
+                        "webhook_verify_token": "diformat_custom_token_2026"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(put_resp.status(), StatusCode::OK);
+    let put_bytes = put_resp.into_body().collect().await.unwrap().to_bytes();
+    let put_text = String::from_utf8(put_bytes.to_vec()).unwrap();
+    assert!(
+        !put_text.contains(db_secret),
+        "plaintext app_secret must never be echoed in response"
+    );
+    let cfg_val: Value = serde_json::from_str(&put_text).unwrap();
+    assert_eq!(cfg_val["configured"], true);
+    assert_eq!(cfg_val["has_app_secret"], true);
+    assert_eq!(cfg_val["app_id"], "9988776655");
+    assert_eq!(cfg_val["unified_login_config_id"], "1122334455");
+    assert_eq!(
+        cfg_val["webhook_verify_token"],
+        "diformat_custom_token_2026"
+    );
+
+    // Custom token accepted, old auto-generated token rejected
+    let custom_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/webhooks/meta?hub.mode=subscribe&hub.verify_token=diformat_custom_token_2026&hub.challenge=999111")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(custom_ok.status(), StatusCode::OK);
+
+    let old_rejected = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!(
+                    "/api/v1/webhooks/meta?hub.mode=subscribe&hub.verify_token={auto_token}&hub.challenge=999111"
+                ))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(old_rejected.status(), StatusCode::FORBIDDEN);
+
+    // POST webhook HMAC validates using DB-encrypted app_secret
+    let payload_body = serde_json::to_vec(&json!({
+        "object": "instagram",
+        "entry": [{
+            "id": "ig_123",
+            "changes": [{ "field": "comments", "value": { "id": "c_1" } }]
+        }]
+    }))
+    .unwrap();
+    let mut mac = HmacSha256::new_from_slice(db_secret.as_bytes()).unwrap();
+    mac.update(&payload_body);
+    let sig = format!("sha256={}", hex::encode(mac.finalize().into_bytes()));
+    let hook_post = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/webhooks/meta")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-hub-signature-256", sig)
+                .body(Body::from(payload_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(hook_post.status(), StatusCode::OK);
+
+    // OAuth start works using DB-stored app_id, config_id, and redirect_uri
+    let oauth_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/integrations/instagram/oauth/start")
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(oauth_resp.status(), StatusCode::OK);
+    let oauth_val: Value =
+        serde_json::from_slice(&oauth_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    let auth_url = oauth_val["authorization_url"].as_str().unwrap();
+    assert!(auth_url.contains("client_id=9988776655"));
+    assert!(auth_url.contains("config_id=1122334455"));
+
+    // 4. Regenerating webhook verify token rotates token while keeping app_secret intact
+    let regen_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/api/v1/integrations/instagram/config")
+                .header(header::AUTHORIZATION, format!("Bearer {admin_token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "regenerate_webhook_verify_token": true }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(regen_resp.status(), StatusCode::OK);
+    let regen_val: Value =
+        serde_json::from_slice(&regen_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    let rotated = regen_val["webhook_verify_token"].as_str().unwrap();
+    assert!(rotated.starts_with("dfmt_wh_"));
+    assert_ne!(rotated, "diformat_custom_token_2026");
+    assert_eq!(regen_val["has_app_secret"], true);
+    assert_eq!(regen_val["configured"], true);
+}

@@ -471,10 +471,25 @@ export interface InstagramConfigSummary {
 	has_app_secret: boolean;
 	has_config_id: boolean;
 	has_webhook_verify_token: boolean;
+	app_id: string | null;
+	unified_login_config_id: string | null;
+	webhook_verify_token: string | null;
+	has_db_overrides: boolean;
 	oauth_redirect_uri: string | null;
 	configured_permissions: string[];
 	allow_insecure_media_urls: boolean;
 	frontend_base_url: string | null;
+}
+
+export interface UpdateInstagramConfigPayload {
+	app_id?: string | null;
+	app_secret?: string | null;
+	clear_app_secret?: boolean;
+	unified_login_config_id?: string | null;
+	oauth_redirect_uri?: string | null;
+	webhook_verify_token?: string | null;
+	regenerate_webhook_verify_token?: boolean;
+	frontend_base_url?: string | null;
 }
 
 export interface InstagramQuota {

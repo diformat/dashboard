@@ -6,6 +6,7 @@ import type {
 	CarouselListResponse,
 	CreateApiKeyResponse,
 	CreateResearchIdeaPayload,
+	InstagramConfigSummary,
 	InstagramConnection,
 	InstagramPreflightResponse,
 	InstagramStatusResponse,
@@ -28,6 +29,7 @@ import type {
 	StartInstagramOAuthResponse,
 	StatsResponse,
 	UpdateCarouselPayload,
+	UpdateInstagramConfigPayload,
 	UpdateOrderPayload,
 	UpdateResearchIdeaPayload
 } from './types.ts';
@@ -466,6 +468,12 @@ export const api = {
 		request<InstagramStatusResponse>(
 			`/api/v1/integrations/instagram/status?include_quota=${includeQuota ? 'true' : 'false'}`
 		),
+
+	updateInstagramConfig: (payload: UpdateInstagramConfigPayload) =>
+		request<InstagramConfigSummary>('/api/v1/integrations/instagram/config', {
+			method: 'PUT',
+			body: JSON.stringify(payload)
+		}),
 
 	startInstagramOAuth: (payload: { return_url?: string; rerequest?: boolean } = {}) =>
 		request<StartInstagramOAuthResponse>('/api/v1/integrations/instagram/oauth/start', {

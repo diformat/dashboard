@@ -191,6 +191,10 @@ pub fn build_router(state: AppState) -> Router {
             get(instagram::get_instagram_status),
         )
         .route(
+            "/api/v1/integrations/instagram/config",
+            put(instagram::update_instagram_config),
+        )
+        .route(
             "/api/v1/integrations/instagram/oauth/start",
             post(instagram::start_instagram_oauth),
         )

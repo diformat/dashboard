@@ -2,15 +2,23 @@
 	import { onMount } from 'svelte';
 	import { api, getDisplayApiBaseUrl } from '#lib/api.ts';
 	import { copyToClipboard, formatRelativeTime, formatShortDate } from '#lib/format.ts';
-	import type { InstagramConnection, InstagramStatusResponse } from '#lib/types.ts';
+	import type {
+		InstagramConfigSummary,
+		InstagramConnection,
+		InstagramStatusResponse
+	} from '#lib/types.ts';
 	import { toast } from '#lib/stores/toast.svelte.ts';
 	import {
 		AlertTriangle,
 		Camera,
 		Check,
 		CheckCircle2,
+		ChevronDown,
+		ChevronUp,
 		Copy,
 		ExternalLink,
+		KeyRound,
+		Lock,
 		Plug,
 		RefreshCw,
 		ShieldCheck,
@@ -31,6 +39,18 @@
 	let callbackNotice = $state<{ kind: string; message: string } | null>(null);
 	let copiedKey = $state<string | null>(null);
 	let disconnectTarget = $state<InstagramConnection | null>(null);
+
+	let settingsOpen = $state(false);
+	let settingsInitialized = $state(false);
+	let savingConfig = $state(false);
+	let regeneratingToken = $state(false);
+	let cfgAppId = $state('');
+	let cfgAppSecret = $state('');
+	let cfgConfigId = $state('');
+	let cfgRedirectUri = $state('');
+	let cfgVerifyToken = $state('');
+	let cfgFrontendBaseUrl = $state('');
+	let frontendOriginHint = $state('');
 
 	const apiBase = $derived(getDisplayApiBaseUrl());
 	const callbackUrls = $derived([
@@ -65,10 +85,23 @@
 		Boolean(statusData?.connections.some((c) => c.status === 'reconnect_required'))
 	);
 
+	function syncConfigForm(cfg: InstagramConfigSummary) {
+		cfgAppId = cfg.app_id ?? '';
+		cfgConfigId = cfg.unified_login_config_id ?? '';
+		cfgRedirectUri = cfg.oauth_redirect_uri ?? '';
+		cfgVerifyToken = cfg.webhook_verify_token ?? '';
+		cfgFrontendBaseUrl = cfg.frontend_base_url ?? '';
+		if (!settingsInitialized) {
+			settingsOpen = !cfg.configured;
+			settingsInitialized = true;
+		}
+	}
+
 	async function loadStatus(includeQuota = true) {
 		loading = true;
 		try {
 			statusData = await api.getInstagramStatus(includeQuota);
+			syncConfigForm(statusData.config);
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : 'Gagal memuat status Instagram Unified Login');
 		} finally {
@@ -131,6 +164,7 @@
 		busyConnId = conn.id;
 		try {
 			statusData = await api.verifyInstagramConnection(conn.id);
+			syncConfigForm(statusData.config);
 			toast.success(`Koneksi @${conn.username ?? conn.ig_account_id} terverifikasi!`);
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : 'Verifikasi koneksi gagal');
@@ -153,6 +187,63 @@
 		}
 	}
 
+	async function handleRegenerateVerifyToken() {
+		regeneratingToken = true;
+		try {
+			const updated = await api.updateInstagramConfig({
+				regenerate_webhook_verify_token: true
+			});
+			if (statusData) {
+				statusData = { ...statusData, config: updated };
+			}
+			syncConfigForm(updated);
+			toast.success('Verify Token baru berhasil dibuat & langsung aktif!');
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal membuat Verify Token baru');
+		} finally {
+			regeneratingToken = false;
+		}
+	}
+
+	async function handleSaveConfig(e: SubmitEvent) {
+		e.preventDefault();
+		savingConfig = true;
+		try {
+			const payload: Record<string, string | boolean> = {
+				app_id: cfgAppId.trim(),
+				unified_login_config_id: cfgConfigId.trim(),
+				oauth_redirect_uri: cfgRedirectUri.trim(),
+				webhook_verify_token: cfgVerifyToken.trim(),
+				frontend_base_url: cfgFrontendBaseUrl.trim()
+			};
+			if (cfgAppSecret.trim()) {
+				payload.app_secret = cfgAppSecret.trim();
+			}
+			const updated = await api.updateInstagramConfig(payload);
+			if (statusData) {
+				statusData = { ...statusData, config: updated };
+			}
+			cfgAppSecret = '';
+			syncConfigForm(updated);
+			toast.success('Pengaturan Meta App & Webhook disimpan dan langsung aktif!');
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan Meta');
+		} finally {
+			savingConfig = false;
+		}
+	}
+
+	function fillDefaultRedirectUri() {
+		cfgRedirectUri = `${apiBase}/api/v1/integrations/instagram/oauth/callback`;
+	}
+
+	function openSettingsCard() {
+		settingsOpen = true;
+		setTimeout(() => {
+			document.getElementById('meta-settings-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+		}, 50);
+	}
+
 	async function confirmDisconnect() {
 		if (!disconnectTarget) return;
 		busyConnId = disconnectTarget.id;
@@ -170,10 +261,10 @@
 		}
 	}
 
-	async function copyUrl(key: string, text: string) {
+	async function copyUrl(key: string, text: string, label = 'URL') {
 		if (await copyToClipboard(text)) {
 			copiedKey = key;
-			toast.success('URL disalin ke clipboard');
+			toast.success(`${label} disalin ke clipboard`);
 			setTimeout(() => {
 				if (copiedKey === key) copiedKey = null;
 			}, 2000);
@@ -186,6 +277,7 @@
 	}
 
 	onMount(() => {
+		frontendOriginHint = window.location.origin;
 		const params = new URLSearchParams(window.location.search);
 		const igStatus = params.get('ig_status');
 		const igMessage = params.get('ig_message');
@@ -308,19 +400,28 @@
 
 	<!-- Env Readiness Warning -->
 	{#if statusData && !statusData.config.configured}
-		<div class="rounded-xl border border-[#FDE047] bg-[#FEF08A] text-[#0F172A] px-4 py-3 space-y-1.5 text-sm">
-			<div class="flex items-center gap-2 font-extrabold">
-				<AlertTriangle class="h-4 w-4 shrink-0" />
-				Konfigurasi OAuth Meta di Backend Belum Lengkap
+		<div class="rounded-xl border border-[#FDE047] bg-[#FEF08A] text-[#0F172A] px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-sm">
+			<div class="space-y-1.5">
+				<div class="flex items-center gap-2 font-extrabold">
+					<AlertTriangle class="h-4 w-4 shrink-0" />
+					Konfigurasi OAuth Meta di Backend Belum Lengkap
+				</div>
+				<p class="text-xs opacity-90">
+					Lengkapi variabel berikut langsung melalui form <strong>Pengaturan Kredensial Meta</strong> di bawah (tanpa edit <code class="font-mono font-bold">.env</code> atau restart server):
+				</p>
+				<div class="flex flex-wrap gap-1.5 pt-0.5">
+					{#each statusData.config.missing_env_vars as envVar (envVar)}
+						<code class="rounded bg-[#0F172A]/10 px-2 py-0.5 font-mono text-[11px] font-bold">{envVar}</code>
+					{/each}
+				</div>
 			</div>
-			<p class="text-xs opacity-90">
-				Isi variabel berikut di <code class="font-mono font-bold">backend/.env</code> untuk mengaktifkan tombol OAuth satu klik (kamu tetap bisa pakai mode Developer Token sementara di bawah):
-			</p>
-			<div class="flex flex-wrap gap-1.5 pt-0.5">
-				{#each statusData.config.missing_env_vars as envVar (envVar)}
-					<code class="rounded bg-[#0F172A]/10 px-2 py-0.5 font-mono text-[11px] font-bold">{envVar}</code>
-				{/each}
-			</div>
+			<button
+				type="button"
+				onclick={openSettingsCard}
+				class="rounded-lg bg-[#0F172A] text-white hover:bg-[#1E293B] px-3.5 py-2 text-xs font-bold shrink-0 cursor-pointer transition-colors"
+			>
+				Atur di Dashboard ↓
+			</button>
 		</div>
 	{/if}
 
@@ -663,7 +764,7 @@
 	<div class="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
 		<section class="lg:col-span-7 paper-card p-5 space-y-3.5">
 			<h2 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
-				Callback URLs untuk Meta App Dashboard
+				Callback URLs &amp; Verify Token untuk Meta App Dashboard
 			</h2>
 			<div class="space-y-2.5">
 				{#each callbackUrls as item (item.key)}
@@ -692,6 +793,66 @@
 					</div>
 				{/each}
 			</div>
+
+			<!-- Dedicated Webhook Verify Token box -->
+			<div
+				class="rounded-xl border p-3.5 space-y-2"
+				style="border-color: #2563EB40; background-color: var(--accent-soft);"
+			>
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<div class="flex items-center gap-1.5">
+						<KeyRound class="h-3.5 w-3.5" style="color: var(--accent-text);" />
+						<p class="text-[11px] font-extrabold uppercase tracking-[0.06em]" style="color: var(--accent-text);">
+							Webhook Verify Token (Step 3: Configure webhooks)
+						</p>
+					</div>
+					{#if statusData?.config.webhook_verify_token}
+						<span
+							class="rounded-full px-2 py-0.5 text-[9.5px] font-extrabold uppercase"
+							style="background-color: var(--success-soft); color: var(--success);"
+						>
+							Aktif &amp; Siap Dipakai
+						</span>
+					{/if}
+				</div>
+				<div class="flex flex-wrap sm:flex-nowrap items-center gap-2">
+					<code
+						class="flex-1 min-w-0 truncate select-all rounded-lg border px-3 py-2 font-mono text-xs font-bold"
+						style="border-color: var(--border-strong); background-color: var(--bg-surface); color: var(--ink-primary);"
+					>
+						{statusData?.config.webhook_verify_token ?? (loading ? 'Memuat token...' : 'Belum tersedia')}
+					</code>
+					<button
+						type="button"
+						disabled={!statusData?.config.webhook_verify_token}
+						onclick={() => {
+							const tok = statusData?.config.webhook_verify_token;
+							if (tok) copyUrl('verify_token', tok, 'Verify Token');
+						}}
+						class="btn-cobalt text-xs py-2 px-3 shrink-0"
+					>
+						{#if copiedKey === 'verify_token'}
+							<Check class="h-3.5 w-3.5" />
+							Disalin
+						{:else}
+							<Copy class="h-3.5 w-3.5" />
+							Salin
+						{/if}
+					</button>
+					<button
+						type="button"
+						disabled={regeneratingToken}
+						onclick={handleRegenerateVerifyToken}
+						class="btn-ghost text-xs py-2 px-3 shrink-0"
+					>
+						<RefreshCw class="h-3.5 w-3.5 {regeneratingToken ? 'animate-spin' : ''}" />
+						{regeneratingToken ? 'Membuat...' : 'Generate Baru'}
+					</button>
+				</div>
+				<p class="text-[11px] leading-relaxed" style="color: var(--ink-secondary);">
+					Tempel token ini ke kolom <strong>Verify token</strong> di Meta App Dashboard → <em>3. Configure webhooks</em>, lalu klik <strong>Verify and save</strong>.
+				</p>
+			</div>
 		</section>
 
 		<section class="lg:col-span-5 paper-card p-5 space-y-3">
@@ -713,11 +874,167 @@
 				<li>Pastikan Meta App dimiliki oleh <strong>Business Portfolio</strong> dengan use case <em>Manage messaging &amp; content on Instagram</em>.</li>
 				<li>Buka <strong>Customize → API setup with Unified login</strong> lalu buat Facebook Login for Business configuration (berlabel <em>Instagram Login Compatible</em>).</li>
 				<li>Aktifkan izin minimal <code class="font-mono">instagram_basic</code> dan <code class="font-mono">instagram_content_publish</code>; pilih <strong>System-user access token</strong>.</li>
-				<li>Salin <strong>OAuth Redirect URI</strong> di kiri ke pengaturan konfigurasi, lalu simpan <code class="font-mono">META_APP_ID</code>, <code class="font-mono">META_APP_SECRET</code>, dan <code class="font-mono">META_UNIFIED_LOGIN_CONFIG_ID</code> ke backend.</li>
+				<li>Salin <strong>Webhook Verify Token</strong> &amp; <strong>Callback URLs</strong> di kiri ke Meta App Dashboard, lalu simpan <code class="font-mono">META_APP_ID</code>, <code class="font-mono">META_APP_SECRET</code>, dan <code class="font-mono">META_UNIFIED_LOGIN_CONFIG_ID</code> di form pengaturan di bawah.</li>
 				<li>Saat Development mode, undang akun Instagram profesional sebagai <strong>Instagram Tester</strong> (terima undangan dari Settings → Website permissions → Tester Invites).</li>
 			</ol>
 		</section>
 	</div>
+
+	<!-- Collapsible DB-backed Meta App Credentials Form -->
+	<section id="meta-settings-card" class="paper-card overflow-hidden">
+		<button
+			type="button"
+			onclick={() => (settingsOpen = !settingsOpen)}
+			class="w-full px-5 py-4 flex items-center justify-between gap-3 text-left cursor-pointer transition-colors hover:bg-black/[0.02] dark:hover:bg-white/[0.02]"
+		>
+			<div class="flex flex-wrap items-center gap-2 min-w-0">
+				<Lock class="h-4 w-4 shrink-0 text-[#2563EB] dark:text-[#93C5FD]" />
+				<h2 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-primary);">
+					Pengaturan Kredensial Meta App &amp; Webhook (Simpan di Server)
+				</h2>
+				{#if statusData?.config.has_db_overrides}
+					<span
+						class="rounded-full px-2 py-0.5 text-[9.5px] font-extrabold uppercase"
+						style="background-color: var(--accent-soft); color: var(--accent-text);"
+					>
+						Tersimpan di DB
+					</span>
+				{:else}
+					<span
+						class="rounded-full px-2 py-0.5 text-[9.5px] font-extrabold uppercase"
+						style="background-color: var(--bg-subtle); color: var(--ink-secondary);"
+					>
+						Dari .env
+					</span>
+				{/if}
+			</div>
+			{#if settingsOpen}
+				<ChevronUp class="h-4 w-4 shrink-0" style="color: var(--ink-muted);" />
+			{:else}
+				<ChevronDown class="h-4 w-4 shrink-0" style="color: var(--ink-muted);" />
+			{/if}
+		</button>
+
+		{#if settingsOpen}
+			<form
+				onsubmit={handleSaveConfig}
+				class="px-5 pb-5 pt-2 border-t space-y-4"
+				style="border-color: var(--border-hairline);"
+			>
+				<div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+					<div class="md:col-span-2">
+						<label for="meta-verify-token" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
+							Webhook Verify Token (<code class="font-mono">META_WEBHOOK_VERIFY_TOKEN</code>)
+						</label>
+						<div class="flex flex-col sm:flex-row gap-2">
+							<input
+								id="meta-verify-token"
+								type="text"
+								bind:value={cfgVerifyToken}
+								placeholder="dfmt_wh_..."
+								class="archival-input font-mono text-xs flex-1"
+							/>
+							<button
+								type="button"
+								disabled={regeneratingToken}
+								onclick={handleRegenerateVerifyToken}
+								class="btn-ghost text-xs py-2 px-3 shrink-0"
+							>
+								<RefreshCw class="h-3.5 w-3.5 {regeneratingToken ? 'animate-spin' : ''}" />
+								Generate Acak
+							</button>
+						</div>
+					</div>
+
+					<div>
+						<label for="meta-app-id" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
+							Meta App ID (<code class="font-mono">META_APP_ID</code>)
+						</label>
+						<input
+							id="meta-app-id"
+							type="text"
+							bind:value={cfgAppId}
+							placeholder="Contoh: 123456789012345"
+							class="archival-input font-mono text-xs"
+						/>
+					</div>
+
+					<div>
+						<label for="meta-app-secret" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
+							Meta App Secret (<code class="font-mono">META_APP_SECRET</code>)
+						</label>
+						<input
+							id="meta-app-secret"
+							type="password"
+							bind:value={cfgAppSecret}
+							placeholder={statusData?.config.has_app_secret
+								? 'Tersimpan terenkripsi (kosongkan jika tidak diubah)'
+								: 'Masukkan App Secret dari Meta App Settings → Basic'}
+							class="archival-input font-mono text-xs"
+						/>
+					</div>
+
+					<div>
+						<label for="meta-config-id" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
+							Unified Login Config ID (<code class="font-mono">META_UNIFIED_LOGIN_CONFIG_ID</code>)
+						</label>
+						<input
+							id="meta-config-id"
+							type="text"
+							bind:value={cfgConfigId}
+							placeholder="Contoh: 987654321098765"
+							class="archival-input font-mono text-xs"
+						/>
+					</div>
+
+					<div>
+						<label for="meta-frontend-url" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
+							Frontend Base URL (<code class="font-mono">FRONTEND_BASE_URL</code>, Opsional)
+						</label>
+						<input
+							id="meta-frontend-url"
+							type="url"
+							bind:value={cfgFrontendBaseUrl}
+							placeholder={frontendOriginHint || 'https://dashboard.diformat.id'}
+							class="archival-input font-mono text-xs"
+						/>
+					</div>
+
+					<div class="md:col-span-2">
+						<label for="meta-redirect-uri" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
+							OAuth Redirect URI (<code class="font-mono">META_OAUTH_REDIRECT_URI</code>)
+						</label>
+						<div class="flex flex-col sm:flex-row gap-2">
+							<input
+								id="meta-redirect-uri"
+								type="url"
+								bind:value={cfgRedirectUri}
+								placeholder={`${apiBase}/api/v1/integrations/instagram/oauth/callback`}
+								class="archival-input font-mono text-xs flex-1"
+							/>
+							<button
+								type="button"
+								onclick={fillDefaultRedirectUri}
+								class="btn-ghost text-xs py-2 px-3 shrink-0"
+							>
+								Isi Otomatis
+							</button>
+						</div>
+					</div>
+				</div>
+
+				<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t" style="border-color: var(--border-hairline);">
+					<p class="text-[11px] leading-relaxed" style="color: var(--ink-muted);">
+						<code class="font-mono">App Secret</code> dienkripsi <strong>AES-256-GCM</strong> di SQLite dan tidak pernah dikirim balik ke browser. Perubahan langsung berlaku tanpa restart server; field yang dikosongkan akan fallback ke <code class="font-mono">.env</code>.
+					</p>
+					<button type="submit" disabled={savingConfig} class="btn-cobalt text-xs shrink-0">
+						<ShieldCheck class="h-4 w-4" />
+						{savingConfig ? 'Menyimpan...' : 'Simpan Pengaturan Meta'}
+					</button>
+				</div>
+			</form>
+		{/if}
+	</section>
 
 	<!-- Recent Webhook Events -->
 	<section class="paper-card p-5 space-y-3">

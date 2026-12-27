@@ -1,6 +1,6 @@
 [package]
 name = "diformat-dashboard"
-version = "0.6.0"
+version = "0.6.1"
 edition = "2021"
 description = "Backend API for diformat.id operations, document production, and Instagram carousel dashboard"
 

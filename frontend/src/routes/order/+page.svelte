@@ -27,7 +27,8 @@
 		Sun,
 		Moon,
 		Upload,
-		BookOpen
+		BookOpen,
+		Phone
 	} from 'lucide-svelte';
 
 	let activeTab = $state<'form' | 'status'>('form');
@@ -50,6 +51,7 @@
 
 	// Lookup state
 	let lookupCode = $state('');
+	let lookupPhone = $state('');
 	let lookingUp = $state(false);
 	let lookupResult = $state<PublicOrderStatusResponse | null>(null);
 	let lookupError = $state('');
@@ -105,6 +107,7 @@
 			const res = await api.publicCreateOrder(fd);
 			createdOrder = res;
 			lookupCode = res.order_code;
+			lookupPhone = clientWa.trim();
 			toast.success(`Order ${res.order_code} berhasil dikirim!`);
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : 'Gagal mengirim order.');
@@ -115,14 +118,18 @@
 
 	async function handleLookup(e: SubmitEvent) {
 		e.preventDefault();
-		if (!lookupCode.trim()) return;
+		if (!lookupCode.trim() || !lookupPhone.trim()) {
+			lookupError = 'Masukkan kode order (DF-...) dan nomor WhatsApp yang dipakai saat order.';
+			return;
+		}
 		lookingUp = true;
 		lookupError = '';
 		lookupResult = null;
 		try {
-			lookupResult = await api.publicOrderStatus(lookupCode.trim());
+			lookupResult = await api.publicOrderStatus(lookupCode.trim(), lookupPhone.trim());
 		} catch (err) {
-			lookupError = err instanceof Error ? err.message : 'Kode order tidak ditemukan.';
+			lookupError =
+				err instanceof Error ? err.message : 'Order tidak ditemukan atau nomor telepon tidak cocok.';
 		} finally {
 			lookingUp = false;
 		}
@@ -465,17 +472,46 @@
 				</form>
 			{/if}
 		{:else}
-			<!-- Public Status Lookup (Non-PII) -->
+			<!-- Public Status Lookup (Verified via Order Code + Phone) -->
 			<div class="paper-card p-5 sm:p-8 space-y-5">
-				<form onsubmit={handleLookup} class="flex flex-col sm:flex-row gap-2.5">
-					<input
-						type="text"
-						class="archival-input font-mono uppercase flex-1"
-						placeholder="Masukkan kode order, mis. DFM-2612-AB12"
-						bind:value={lookupCode}
-						required
-					/>
-					<button type="submit" class="btn-cobalt shrink-0" disabled={lookingUp}>
+				<div class="space-y-1">
+					<h2 class="text-base sm:text-lg font-extrabold" style="color: var(--ink-primary);">
+						Cek Progres Order
+					</h2>
+					<p class="text-xs sm:text-sm" style="color: var(--ink-muted);">
+						Masukkan kode order (<span class="font-mono font-semibold">DF-...</span>) dan nomor WhatsApp yang dipakai saat pemesanan untuk melihat progres terbaru.
+					</p>
+				</div>
+
+				<form onsubmit={handleLookup} class="grid grid-cols-1 md:grid-cols-[1fr_1fr_auto] gap-2.5 items-end">
+					<label class="block space-y-1.5">
+						<span class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+							Kode Order
+						</span>
+						<input
+							type="text"
+							class="archival-input font-mono uppercase w-full"
+							placeholder="DF-261227-AB12"
+							bind:value={lookupCode}
+							required
+						/>
+					</label>
+					<label class="block space-y-1.5">
+						<span class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+							Nomor WhatsApp / Telepon
+						</span>
+						<div class="relative">
+							<Phone class="h-4 w-4 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" style="color: var(--ink-muted);" />
+							<input
+								type="tel"
+								class="archival-input pl-9 w-full"
+								placeholder="0812xxxx / +62812xxxx"
+								bind:value={lookupPhone}
+								required
+							/>
+						</div>
+					</label>
+					<button type="submit" class="btn-cobalt shrink-0 h-[42px] px-5" disabled={lookingUp}>
 						<Search class="h-4 w-4" />
 						{lookingUp ? 'Mencari...' : 'Cek Progres'}
 					</button>
@@ -488,19 +524,39 @@
 				{/if}
 
 				{#if lookupResult}
-					<div class="space-y-4">
-						<div class="flex flex-wrap items-center justify-between gap-3">
-							<div>
-								<p class="font-mono text-lg font-extrabold" style="color: var(--ink-primary);">
+					<div class="space-y-5 pt-2 border-t" style="border-color: var(--border-hairline);">
+						<div class="flex flex-wrap items-start justify-between gap-3">
+							<div class="space-y-0.5">
+								<p class="font-mono text-lg sm:text-xl font-extrabold" style="color: var(--ink-primary);">
 									{lookupResult.order_code}
 								</p>
-								<p class="text-xs uppercase font-bold mt-0.5" style="color: var(--ink-muted);">
-									{lookupResult.report_type} · {lookupResult.package_type === 'paket_lengkap' ? 'Paket Lengkap' : 'Paket Rapi'}
+								<p class="text-xs font-semibold" style="color: var(--ink-secondary);">
+									Atas nama: <span class="font-bold" style="color: var(--ink-primary);">{lookupResult.client_name_masked}</span>
+									· <span class="uppercase">{lookupResult.report_type}</span>
+									· {lookupResult.package_type === 'paket_lengkap' ? 'Paket Lengkap' : 'Paket Rapi'}
 								</p>
 							</div>
 							<span class="pill-label pill-cobalt">
-								{ORDER_STATUS_META[lookupResult.status]?.label ?? lookupResult.status}
+								{lookupResult.status_label || ORDER_STATUS_META[lookupResult.status]?.label || lookupResult.status}
 							</span>
+						</div>
+
+						<!-- Status Summary & Progress Bar -->
+						<div class="rounded-xl border p-4 space-y-2.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+							<div class="flex items-center justify-between gap-3">
+								<p class="text-xs sm:text-sm font-semibold" style="color: var(--ink-primary);">
+									{lookupResult.status_description || ORDER_STATUS_META[lookupResult.status]?.description || ''}
+								</p>
+								<span class="text-xs font-extrabold tabular-nums shrink-0" style="color: var(--accent-text);">
+									{lookupResult.progress_percent}%
+								</span>
+							</div>
+							<div class="h-2.5 w-full rounded-full overflow-hidden" style="background-color: var(--bg-subtle);">
+								<div
+									class="h-full rounded-full transition-all duration-300"
+									style="width: {Math.max(4, Math.min(100, lookupResult.progress_percent))}%; background-color: var(--accent);"
+								></div>
+							</div>
 						</div>
 
 						<!-- Progress Pills -->
@@ -519,26 +575,94 @@
 							{/each}
 						</div>
 
-						<div class="grid grid-cols-1 sm:grid-cols-3 gap-3 text-sm">
-							<div class="rounded-xl border p-3" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
-								<p class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">Estimasi</p>
-								<p class="font-bold tabular-nums mt-0.5" style="color: var(--ink-primary);">
+						<div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-sm">
+							<div class="rounded-xl border p-3.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+								<p class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">Estimasi Biaya</p>
+								<p class="font-extrabold tabular-nums mt-0.5" style="color: var(--ink-primary);">
 									{formatIdr(lookupResult.estimated_total_idr)}
 								</p>
-							</div>
-							<div class="rounded-xl border p-3" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
-								<p class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">File .docx</p>
-								<p class="font-bold mt-0.5" style="color: var(--ink-primary);">
-									{lookupResult.has_docx ? 'Sudah dibangun' : 'Menunggu proses'}
+								<p class="text-[11px] mt-0.5" style="color: var(--ink-muted);">
+									{#if lookupResult.urgency_level}
+										Urgensi: <span class="capitalize font-semibold">{lookupResult.urgency_level}</span>
+									{/if}
+									{#if lookupResult.estimated_pages}
+										· ±{lookupResult.estimated_pages} hal
+									{/if}
 								</p>
 							</div>
-							<div class="rounded-xl border p-3" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+							<div class="rounded-xl border p-3.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+								<p class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">File .docx</p>
+								<p class="font-extrabold mt-0.5" style="color: var(--ink-primary);">
+									{lookupResult.has_docx ? 'Sudah Dibangun' : 'Menunggu Proses'}
+								</p>
+								{#if lookupResult.generated_docx_filename}
+									<p class="text-[11px] font-mono truncate mt-0.5" style="color: var(--ink-muted);" title={lookupResult.generated_docx_filename}>
+										{lookupResult.generated_docx_filename}
+									</p>
+								{/if}
+							</div>
+							<div class="rounded-xl border p-3.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+								<p class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">Target Deadline</p>
+								<p class="font-extrabold mt-0.5" style="color: var(--ink-primary);">
+									{formatShortDate(lookupResult.deadline_at)}
+								</p>
+								<p class="text-[11px] mt-0.5" style="color: var(--ink-muted);">
+									Masuk: {formatShortDate(lookupResult.created_at)}
+								</p>
+							</div>
+							<div class="rounded-xl border p-3.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
 								<p class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">Update Terakhir</p>
-								<p class="font-bold mt-0.5" style="color: var(--ink-primary);">
+								<p class="font-extrabold mt-0.5" style="color: var(--ink-primary);">
 									{formatShortDate(lookupResult.updated_at)}
 								</p>
+								{#if lookupResult.completed_at}
+									<p class="text-[11px] font-semibold mt-0.5 text-emerald-600 dark:text-emerald-400">
+										Selesai: {formatShortDate(lookupResult.completed_at)}
+									</p>
+								{/if}
 							</div>
 						</div>
+
+						{#if lookupResult.qa_score !== null || lookupResult.needs_client_confirmation_count > 0}
+							<div class="rounded-xl border p-3.5 flex flex-wrap items-center justify-between gap-3" style="border-color: var(--accent-soft-border); background-color: var(--accent-soft);">
+								<div class="space-y-0.5">
+									<p class="text-xs font-extrabold uppercase tracking-[0.05em]" style="color: var(--accent-text);">
+										Hasil Pemeriksaan Kualitas (QA)
+									</p>
+									<p class="text-xs sm:text-sm" style="color: var(--ink-primary);">
+										{#if lookupResult.needs_client_confirmation_count > 0}
+											Ada <strong>{lookupResult.needs_client_confirmation_count}</strong> bagian bertanda <span class="font-mono text-xs">[PERLU KONFIRMASI KLIEN]</span> yang akan kami konfirmasi lewat WhatsApp.
+										{:else}
+											Seluruh data utama laporan sudah lengkap tanpa catatan konfirmasi tambahan.
+										{/if}
+									</p>
+								</div>
+								{#if lookupResult.qa_score !== null}
+									<div class="rounded-xl px-3.5 py-2 text-center shrink-0" style="background-color: var(--bg-surface); border: 1px solid var(--border-hairline);">
+										<p class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">Skor QA</p>
+										<p class="text-lg font-extrabold tabular-nums" style="color: var(--ink-primary);">
+											{lookupResult.qa_score}/100
+										</p>
+									</div>
+								{/if}
+							</div>
+						{/if}
+
+						{#if lookupResult.outline_chapters && lookupResult.outline_chapters.length > 0}
+							<div class="rounded-xl border p-4 space-y-2.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+								<p class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+									Daftar Bab yang Disusun ({lookupResult.outline_chapters.length} Bab)
+								</p>
+								<ul class="grid grid-cols-1 sm:grid-cols-2 gap-1.5 text-xs sm:text-sm">
+									{#each lookupResult.outline_chapters as chapter, idx (`ch-${idx}`)}
+										<li class="flex items-start gap-2 rounded-lg px-2.5 py-1.5 border" style="border-color: var(--border-hairline); background-color: var(--bg-surface); color: var(--ink-primary);">
+											<FileText class="h-3.5 w-3.5 mt-0.5 shrink-0" style="color: var(--accent-text);" />
+											<span>{chapter}</span>
+										</li>
+									{/each}
+								</ul>
+							</div>
+						{/if}
 					</div>
 				{/if}
 			</div>

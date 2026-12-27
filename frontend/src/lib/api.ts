@@ -49,25 +49,33 @@ export class ApiError extends Error {
 	}
 }
 
+export const DEFAULT_API_BASE_URL = 'https://api.diformat.id';
+const LEGACY_API_HOSTS = ['api.diformat.whyfren.hackclub.app'];
+
 export function getApiBaseUrl(): string {
 	if (typeof window !== 'undefined') {
 		const override = localStorage.getItem(API_BASE_OVERRIDE_KEY)?.trim();
 		if (override) {
 			if (override === 'same-origin' || override === '/') return '';
+			const lower = override.toLowerCase();
+			if (LEGACY_API_HOSTS.some((host) => lower.includes(host))) {
+				localStorage.setItem(API_BASE_OVERRIDE_KEY, DEFAULT_API_BASE_URL);
+				return DEFAULT_API_BASE_URL;
+			}
 			return override.replace(/\/+$/, '');
 		}
 	}
 	const configured = PUBLIC_API_BASE_URL?.trim();
 	if (configured === 'same-origin' || configured === '/') return '';
 	if (configured) return configured.replace(/\/+$/, '');
-	return 'http://localhost:8080';
+	return DEFAULT_API_BASE_URL;
 }
 
 export function getDisplayApiBaseUrl(): string {
 	const base = getApiBaseUrl();
 	if (base) return base;
 	if (typeof window !== 'undefined') return window.location.origin;
-	return 'http://localhost:8080';
+	return DEFAULT_API_BASE_URL;
 }
 
 export function setApiBaseUrlOverride(url: string) {
@@ -279,10 +287,13 @@ export const api = {
 			false
 		),
 
-	publicOrderStatus: (orderCode: string) =>
+	publicOrderStatus: (orderCode: string, phone: string) =>
 		request<PublicOrderStatusResponse>(
 			`/api/v1/public/orders/${encodeURIComponent(orderCode.trim())}`,
-			{},
+			{
+				method: 'POST',
+				body: JSON.stringify({ phone: phone.trim() })
+			},
 			false
 		),
 

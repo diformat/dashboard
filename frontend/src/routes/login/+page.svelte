@@ -1,7 +1,7 @@
 <script lang="ts">
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
-	import { getApiBaseUrl, setApiBaseUrlOverride, api } from '#lib/api.ts';
+	import { getDisplayApiBaseUrl, setApiBaseUrlOverride, api } from '#lib/api.ts';
 	import { auth } from '#lib/stores/auth.svelte.ts';
 	import { theme } from '#lib/stores/theme.svelte.ts';
 	import DiformatLogo from '#lib/components/DiformatLogo.svelte';
@@ -19,7 +19,7 @@
 
 	onMount(async () => {
 		theme.init();
-		serverUrl = getApiBaseUrl();
+		serverUrl = getDisplayApiBaseUrl();
 		await auth.init();
 		if (auth.user) {
 			goto('/', { replaceState: true });
@@ -41,7 +41,7 @@
 
 	async function applyServerUrl() {
 		setApiBaseUrlOverride(serverUrl);
-		serverUrl = getApiBaseUrl();
+		serverUrl = getDisplayApiBaseUrl();
 		await checkHealth();
 	}
 

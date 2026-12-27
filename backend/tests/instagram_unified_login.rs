@@ -319,6 +319,7 @@ async fn setup_app(mock_base: &str) -> (Router, AppState, tempfile::TempDir) {
             container_poll_interval_ms: 5,
             container_poll_max_attempts: 5,
         },
+        rate_limits: Default::default(),
         marketing_schedule: Default::default(),
     });
 
@@ -888,6 +889,7 @@ async fn setup_empty_meta_app() -> (Router, tempfile::TempDir) {
         llm_model: "gpt-4o-mini".to_string(),
         public_intake_rate_limit_per_hour: 20,
         meta_instagram: MetaInstagramConfig::default(),
+        rate_limits: Default::default(),
         marketing_schedule: Default::default(),
     });
 

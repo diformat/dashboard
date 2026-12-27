@@ -358,13 +358,25 @@ export interface PublicOrderCreateResponse {
 
 export interface PublicOrderStatusResponse {
 	order_code: string;
+	client_name_masked: string;
 	status: OrderStatus;
+	status_label: string;
+	status_description: string;
+	progress_percent: number;
 	report_type: ReportType;
 	package_type: PackageType;
 	deadline_at: string;
 	estimated_total_idr: number | null;
+	urgency_level: string | null;
+	estimated_pages: number | null;
+	outline_chapters: string[];
+	qa_score: number | null;
+	needs_client_confirmation_count: number;
 	has_docx: boolean;
+	generated_docx_filename: string | null;
+	created_at: string;
 	updated_at: string;
+	completed_at: string | null;
 }
 
 // ---------- Research & Ide ----------

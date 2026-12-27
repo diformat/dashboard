@@ -48,6 +48,7 @@ async fn setup_app(
         llm_model: "mock-marketing-llm".to_string(),
         public_intake_rate_limit_per_hour: 5,
         meta_instagram: Default::default(),
+        rate_limits: Default::default(),
         marketing_schedule: MarketingScheduleConfig {
             enabled: false,
             weekday: "monday".to_string(),

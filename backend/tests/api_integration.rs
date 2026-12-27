@@ -114,6 +114,7 @@ async fn setup_test_app() -> (Router, AppState, tempfile::TempDir) {
         llm_model: "gpt-4o-mini".to_string(),
         public_intake_rate_limit_per_hour: 20,
         meta_instagram: Default::default(),
+        rate_limits: Default::default(),
         marketing_schedule: Default::default(),
     });
 
@@ -654,4 +655,61 @@ async fn test_publishing_claim_lease_expiry_and_openapi() {
         .await
         .unwrap();
     assert_eq!(docs_resp.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn test_admin_login_rate_limiting_returns_429() {
+    let (app, state, _tmp) = setup_test_app().await;
+    let max_attempts = state.config.rate_limits.admin_login_max_attempts;
+
+    for _ in 0..max_attempts {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/api/v1/auth/login")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("x-forwarded-for", "203.0.113.10")
+            .body(Body::from(
+                json!({ "username": "admin", "password": "wrong-password" }).to_string(),
+            ))
+            .unwrap();
+        let resp = app.clone().oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    // Exceeding the limit from the same IP returns 429 Too Many Requests + Retry-After header
+    let blocked_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-forwarded-for", "203.0.113.10")
+        .body(Body::from(
+            json!({ "username": "admin", "password": "supersecret123" }).to_string(),
+        ))
+        .unwrap();
+    let blocked_resp = app.clone().oneshot(blocked_req).await.unwrap();
+    assert_eq!(blocked_resp.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry_after: u64 = blocked_resp
+        .headers()
+        .get(header::RETRY_AFTER)
+        .expect("missing Retry-After header")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(retry_after > 0);
+    let body = json_body(blocked_resp).await;
+    assert_eq!(body["error"]["code"], "too_many_requests");
+
+    // Different IP is still allowed to authenticate normally
+    let other_ip_req = Request::builder()
+        .method("POST")
+        .uri("/api/v1/auth/login")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("x-forwarded-for", "203.0.113.11")
+        .body(Body::from(
+            json!({ "username": "admin", "password": "supersecret123" }).to_string(),
+        ))
+        .unwrap();
+    let other_ip_resp = app.clone().oneshot(other_ip_req).await.unwrap();
+    assert_eq!(other_ip_resp.status(), StatusCode::OK);
 }

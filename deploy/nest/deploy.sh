@@ -10,7 +10,13 @@ set -euo pipefail
 #   (Opsional) VERSION="v0.1.0" untuk pin versi tertentu.
 
 REPO="${REPO:-diformat/dashboard}"
-APP_DIR="${APP_DIR:-$HOME/diformat-dashboard}"
+if [ -z "${APP_DIR:-}" ]; then
+  if [ -d "/srv/diformat-dashboard" ] && [ ! -d "$HOME/diformat-dashboard" ]; then
+    APP_DIR="/srv/diformat-dashboard"
+  else
+    APP_DIR="$HOME/diformat-dashboard"
+  fi
+fi
 SERVICE_NAME="${SERVICE_NAME:-diformat-dashboard}"
 ASSET_NAME="diformat-dashboard-linux-x86_64.tar.gz"
 VERSION="${VERSION:-latest}"
@@ -60,8 +66,13 @@ if command -v systemctl >/dev/null 2>&1; then
     systemctl --user restart "$SERVICE_NAME"
     systemctl --user --no-pager status "$SERVICE_NAME" || true
   elif systemctl list-unit-files | grep -q "^${SERVICE_NAME}\.service"; then
-    sudo systemctl restart "$SERVICE_NAME"
-    sudo systemctl --no-pager status "$SERVICE_NAME" || true
+    if [ "$(id -u)" -eq 0 ]; then
+      systemctl restart "$SERVICE_NAME"
+      systemctl --no-pager status "$SERVICE_NAME" || true
+    else
+      sudo systemctl restart "$SERVICE_NAME"
+      sudo systemctl --no-pager status "$SERVICE_NAME" || true
+    fi
   else
     echo "Catatan: unit systemd '$SERVICE_NAME.service' belum terdaftar. Jalankan manual atau pasang unit dari deploy/nest/."
   fi

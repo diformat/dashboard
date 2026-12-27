@@ -211,3 +211,66 @@ export function toWaLink(rawPhone: string, message?: string): string {
 	const base = `https://wa.me/${digits}`;
 	return message ? `${base}?text=${encodeURIComponent(message)}` : base;
 }
+
+export type DivisionId = 'workers' | 'designer' | 'researcher' | 'marketing';
+
+export interface DivisionMeta {
+	id: DivisionId;
+	name: string;
+	label: string;
+	href: string;
+	roleDesc: string;
+	badgeBg: string;
+	badgeText: string;
+	badgeBorder: string;
+}
+
+export const DIVISION_META: Record<DivisionId, DivisionMeta> = {
+	workers: {
+		id: 'workers',
+		name: 'Workers',
+		label: 'Divisi Workers',
+		href: '/orders',
+		roleDesc: 'Produksi laporan, quote panduan, & build .docx',
+		badgeBg: 'rgba(37, 99, 235, 0.12)',
+		badgeText: '#2563EB',
+		badgeBorder: 'rgba(37, 99, 235, 0.28)'
+	},
+	designer: {
+		id: 'designer',
+		name: 'Designer',
+		label: 'Divisi Designer',
+		href: '/',
+		roleDesc: 'Studio carousel IG & publish via Unified Login',
+		badgeBg: 'rgba(139, 92, 246, 0.12)',
+		badgeText: '#7C3AED',
+		badgeBorder: 'rgba(139, 92, 246, 0.28)'
+	},
+	researcher: {
+		id: 'researcher',
+		name: 'Researcher',
+		label: 'Divisi Researcher',
+		href: '/research',
+		roleDesc: 'Riset tren konten & studi kasus anonim',
+		badgeBg: 'rgba(5, 150, 105, 0.12)',
+		badgeText: '#059669',
+		badgeBorder: 'rgba(5, 150, 105, 0.28)'
+	},
+	marketing: {
+		id: 'marketing',
+		name: 'Marketing',
+		label: 'Divisi Marketing',
+		href: '/marketing',
+		roleDesc: 'Ringkasan performa mingguan & Note Singkat LLM',
+		badgeBg: 'rgba(217, 119, 6, 0.14)',
+		badgeText: '#D97706',
+		badgeBorder: 'rgba(217, 119, 6, 0.30)'
+	}
+};
+
+export function getDivisionForGate(gateType: string): DivisionId {
+	if (gateType === 'carousel_publish') return 'designer';
+	if (gateType === 'research_idea') return 'researcher';
+	if (gateType === 'marketing_weekly_report') return 'marketing';
+	return 'workers';
+}

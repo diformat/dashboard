@@ -3,11 +3,14 @@
 	import { api } from '#lib/api.ts';
 	import {
 		copyToClipboard,
+		DIVISION_META,
 		formatRelativeTime,
 		formatReporterName,
 		GATE_TYPE_META,
+		getDivisionForGate,
 		permissionEntityHref
 	} from '#lib/format.ts';
+	import DivisionIcon from '#lib/components/DivisionIcon.svelte';
 	import { inbox } from '#lib/stores/inbox.svelte.ts';
 	import { toast } from '#lib/stores/toast.svelte.ts';
 	import type { PermissionRequest } from '#lib/types.ts';
@@ -158,27 +161,36 @@
 			{#each items as item (item.id)}
 				<article class="paper-card p-5 sm:p-6 space-y-4">
 					<div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-						<div class="space-y-1.5">
-							<div class="flex flex-wrap items-center gap-2">
-								<span class="rounded-full bg-[#FEF08A] text-[#0F172A] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-[0.08em]">
-									{GATE_TYPE_META[item.gate_type]?.badge ?? item.gate_type}
-								</span>
-								<span class="pill-label text-[10px]" style="background-color: var(--bg-subtle); color: var(--ink-secondary);">
-									{item.status}
-								</span>
-								<span class="text-xs font-semibold" style="color: var(--accent-text);">
-									Dari: {formatReporterName(item.created_by, item.gate_type)}
-								</span>
-								<span class="text-xs" style="color: var(--ink-muted);">
-									· {formatRelativeTime(item.created_at)}
-								</span>
+						<div class="flex items-start gap-3.5 min-w-0">
+							<DivisionIcon division={getDivisionForGate(item.gate_type)} size="lg" badge />
+							<div class="space-y-1.5 min-w-0">
+								<div class="flex flex-wrap items-center gap-2">
+									<span
+										class="text-[11px] font-extrabold"
+										style="color: {DIVISION_META[getDivisionForGate(item.gate_type)].badgeText};"
+									>
+										{DIVISION_META[getDivisionForGate(item.gate_type)].label}
+									</span>
+									<span class="rounded-full bg-[#FEF08A] text-[#0F172A] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-[0.08em]">
+										{GATE_TYPE_META[item.gate_type]?.badge ?? item.gate_type}
+									</span>
+									<span class="pill-label text-[10px]" style="background-color: var(--bg-subtle); color: var(--ink-secondary);">
+										{item.status}
+									</span>
+									<span class="text-xs font-semibold" style="color: var(--accent-text);">
+										Dari: {formatReporterName(item.created_by, item.gate_type)}
+									</span>
+									<span class="text-xs" style="color: var(--ink-muted);">
+										· {formatRelativeTime(item.created_at)}
+									</span>
+								</div>
+								<h2 class="text-base sm:text-lg font-extrabold" style="color: var(--ink-primary);">
+									{item.title}
+								</h2>
+								<p class="text-xs sm:text-sm" style="color: var(--ink-secondary);">
+									{item.summary}
+								</p>
 							</div>
-							<h2 class="text-base sm:text-lg font-extrabold" style="color: var(--ink-primary);">
-								{item.title}
-							</h2>
-							<p class="text-xs sm:text-sm" style="color: var(--ink-secondary);">
-								{item.summary}
-							</p>
 						</div>
 
 						<a href={permissionEntityHref(item.entity_type, item.entity_id)} class="btn-ghost text-xs py-1.5 px-3 shrink-0">

@@ -90,6 +90,7 @@ pub fn build_router(state: AppState) -> Router {
             .expose_headers([
                 axum::http::HeaderName::from_static("x-idempotent-replay"),
                 header::CONTENT_DISPOSITION,
+                header::RETRY_AFTER,
             ])
     } else {
         CorsLayer::new()
@@ -106,6 +107,7 @@ pub fn build_router(state: AppState) -> Router {
             .expose_headers([
                 axum::http::HeaderName::from_static("x-idempotent-replay"),
                 header::CONTENT_DISPOSITION,
+                header::RETRY_AFTER,
             ])
     };
 
@@ -243,7 +245,7 @@ pub fn build_router(state: AppState) -> Router {
         .route("/api/v1/public/orders", post(orders::public_create_order))
         .route(
             "/api/v1/public/orders/{order_code}",
-            get(orders::public_order_status),
+            get(orders::public_order_status).post(orders::public_order_read),
         )
         // Orders & Document Production
         .route("/api/v1/orders/stats", get(orders::get_order_stats))

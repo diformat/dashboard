@@ -4,9 +4,11 @@
 	import { goto } from '$app/navigation';
 	import { api, getDisplayApiBaseUrl } from '#lib/api.ts';
 	import {
+		DIVISION_META,
 		formatRelativeTime,
 		formatReporterName,
 		GATE_TYPE_META,
+		getDivisionForGate,
 		permissionEntityHref
 	} from '#lib/format.ts';
 	import { auth } from '#lib/stores/auth.svelte.ts';
@@ -14,10 +16,12 @@
 	import { theme } from '#lib/stores/theme.svelte.ts';
 	import { toast } from '#lib/stores/toast.svelte.ts';
 	import DiformatLogo from './DiformatLogo.svelte';
+	import DivisionIcon from './DivisionIcon.svelte';
 	import {
 		Bell,
 		BookOpen,
 		Briefcase,
+		Building2,
 		Camera,
 		CheckCircle2,
 		ChevronRight,
@@ -60,6 +64,7 @@
 	const apiDocsUrl = $derived(`${getDisplayApiBaseUrl()}/docs`);
 	const pathname = $derived(page.url.pathname);
 
+	const isKantorActive = $derived(pathname.startsWith('/kantor'));
 	const isWorkersActive = $derived(pathname.startsWith('/orders'));
 	const isDesignerActive = $derived(pathname === '/' || pathname.startsWith('/carousels'));
 	const isResearcherActive = $derived(pathname.startsWith('/research'));
@@ -69,6 +74,9 @@
 	const isInboxActive = $derived(pathname.startsWith('/inbox'));
 
 	const breadcrumb = $derived.by(() => {
+		if (isKantorActive) {
+			return { group: 'Workplace', current: 'Kantor · Monitoring Divisi' };
+		}
 		if (isWorkersActive) {
 			return {
 				group: 'Divisi',
@@ -195,6 +203,31 @@
 
 		<!-- Grouped Navigation -->
 		<nav class="sidebar-scroll flex-1 overflow-y-auto px-1.5 py-2.5 space-y-3" aria-label="Menu utama">
+			<!-- Group 0: WORKPLACE -->
+			<div class="space-y-0.5">
+				{#if !collapsed}
+					<p
+						class="px-2 pb-0.5 text-[8.5px] font-extrabold uppercase tracking-[0.1em] opacity-65"
+						style="color: var(--ink-muted);"
+					>
+						Workplace
+					</p>
+				{/if}
+
+				<a
+					href="/kantor"
+					class="sidebar-link {isKantorActive ? 'sidebar-link-active' : ''} {collapsed
+						? 'justify-center px-0'
+						: ''}"
+					title="Kantor — Monitoring Semua Divisi"
+				>
+					<Building2 class="h-3.5 w-3.5 shrink-0" />
+					{#if !collapsed}
+						<span class="truncate">Kantor</span>
+					{/if}
+				</a>
+			</div>
+
 			<!-- Group 1: DIVISI -->
 			<div class="space-y-0.5">
 				{#if !collapsed}
@@ -430,6 +463,16 @@
 				<nav class="sidebar-scroll flex-1 overflow-y-auto px-1.5 py-2.5 space-y-3">
 					<div class="space-y-0.5">
 						<p class="px-2 pb-0.5 text-[8.5px] font-extrabold uppercase tracking-[0.1em] opacity-65" style="color: var(--ink-muted);">
+							Workplace
+						</p>
+						<a href="/kantor" onclick={closeOverlays} class="sidebar-link {isKantorActive ? 'sidebar-link-active' : ''}">
+							<Building2 class="h-3.5 w-3.5 shrink-0" />
+							<span class="truncate">Kantor</span>
+						</a>
+					</div>
+
+					<div class="space-y-0.5">
+						<p class="px-2 pb-0.5 text-[8.5px] font-extrabold uppercase tracking-[0.1em] opacity-65" style="color: var(--ink-muted);">
 							Divisi
 						</p>
 						<a href="/orders" onclick={closeOverlays} class="sidebar-link {isWorkersActive ? 'sidebar-link-active' : ''}">
@@ -650,53 +693,64 @@
 						</div>
 					{:else}
 						{#each inbox.pendingItems.slice(0, 6) as item (item.id)}
-							<div class="p-3.5 space-y-2" style="border-color: var(--border-hairline);">
-								<div class="flex items-center justify-between gap-2">
-									<span class="rounded-full bg-[#FEF08A] text-[#0F172A] px-2 py-0.5 text-[9.5px] font-extrabold uppercase tracking-[0.06em]">
-										{GATE_TYPE_META[item.gate_type]?.badge ?? item.gate_type}
-									</span>
-									<span class="text-[10.5px] shrink-0" style="color: var(--ink-muted);">
-										{formatRelativeTime(item.created_at)}
-									</span>
-								</div>
-								<div class="space-y-0.5">
+							<div class="p-3.5 flex items-start gap-2.5" style="border-color: var(--border-hairline);">
+								<DivisionIcon division={getDivisionForGate(item.gate_type)} size="md" badge class="mt-0.5" />
+								<div class="flex-1 min-w-0 space-y-2">
 									<div class="flex items-center justify-between gap-2">
-										<p class="text-[10.5px] font-semibold" style="color: var(--accent-text);">
-											Dari: {formatReporterName(item.created_by, item.gate_type)}
-										</p>
-										{#if item.gate_type === 'order_qa' && Array.isArray(item.payload?.preview_urls) && item.payload.preview_urls.length > 0}
+										<div class="flex flex-wrap items-center gap-1.5 min-w-0">
 											<span
-												class="rounded px-1.5 py-0.5 text-[9.5px] font-bold shrink-0 tabular-nums"
-												style="background-color: var(--bg-subtle); color: var(--ink-secondary);"
+												class="text-[10px] font-extrabold truncate"
+												style="color: {DIVISION_META[getDivisionForGate(item.gate_type)].badgeText};"
 											>
-												{item.payload.preview_urls.length} hal preview
+												{DIVISION_META[getDivisionForGate(item.gate_type)].label}
 											</span>
-										{/if}
+											<span class="rounded-full bg-[#FEF08A] text-[#0F172A] px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.06em]">
+												{GATE_TYPE_META[item.gate_type]?.badge ?? item.gate_type}
+											</span>
+										</div>
+										<span class="text-[10.5px] shrink-0" style="color: var(--ink-muted);">
+											{formatRelativeTime(item.created_at)}
+										</span>
 									</div>
-									<p class="text-xs font-extrabold leading-snug" style="color: var(--ink-primary);">
-										{item.title}
-									</p>
-									<p class="text-[11px] line-clamp-2 leading-relaxed" style="color: var(--ink-secondary);">
-										{item.summary}
-									</p>
-								</div>
-								<div class="flex items-center justify-end gap-1.5 pt-0.5">
-									<a
-										href={permissionEntityHref(item.entity_type, item.entity_id)}
-										onclick={() => (notifOpen = false)}
-										class="btn-ghost text-[11px] py-1 px-2.5"
-									>
-										Buka
-									</a>
-									<button
-										type="button"
-										disabled={busyNotifId === item.id}
-										onclick={() => handleQuickApprove(item.id, item.title)}
-										class="btn-cobalt text-[11px] py-1 px-2.5"
-									>
-										<CheckCircle2 class="h-3 w-3" />
-										{busyNotifId === item.id ? 'ACC...' : 'ACC'}
-									</button>
+									<div class="space-y-0.5">
+										<div class="flex items-center justify-between gap-2">
+											<p class="text-[10.5px] font-semibold truncate" style="color: var(--accent-text);">
+												Dari: {formatReporterName(item.created_by, item.gate_type)}
+											</p>
+											{#if item.gate_type === 'order_qa' && Array.isArray(item.payload?.preview_urls) && item.payload.preview_urls.length > 0}
+												<span
+													class="rounded px-1.5 py-0.5 text-[9.5px] font-bold shrink-0 tabular-nums"
+													style="background-color: var(--bg-subtle); color: var(--ink-secondary);"
+												>
+													{item.payload.preview_urls.length} hal preview
+												</span>
+											{/if}
+										</div>
+										<p class="text-xs font-extrabold leading-snug" style="color: var(--ink-primary);">
+											{item.title}
+										</p>
+										<p class="text-[11px] line-clamp-2 leading-relaxed" style="color: var(--ink-secondary);">
+											{item.summary}
+										</p>
+									</div>
+									<div class="flex items-center justify-end gap-1.5 pt-0.5">
+										<a
+											href={permissionEntityHref(item.entity_type, item.entity_id)}
+											onclick={() => (notifOpen = false)}
+											class="btn-ghost text-[11px] py-1 px-2.5"
+										>
+											Buka
+										</a>
+										<button
+											type="button"
+											disabled={busyNotifId === item.id}
+											onclick={() => handleQuickApprove(item.id, item.title)}
+											class="btn-cobalt text-[11px] py-1 px-2.5"
+										>
+											<CheckCircle2 class="h-3 w-3" />
+											{busyNotifId === item.id ? 'ACC...' : 'ACC'}
+										</button>
+									</div>
 								</div>
 							</div>
 						{/each}

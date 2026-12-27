@@ -26,8 +26,9 @@ use crate::{
         ApiScope, DraftChapter, ExtractedGuideline, ListOrdersQuery, OrderActivityDto,
         OrderDetailDto, OrderDto, OrderFileDto, OrderListResponse, OrderStatsResponse, OrderStatus,
         OrderStatusCounts, OutlineChapter, PackageType, PermissionGateType, PermissionStatus,
-        PublicOrderCreateResponse, PublicOrderStatusResponse, QaReport, QuoteEstimate, ReportType,
-        ResearchIdeaDto, UpdateOrderRequest, UploadOrderDocxResponse, UploadQaPreviewsResponse,
+        PublicOrderCreateResponse, PublicOrderReadRequest, PublicOrderStatusQuery,
+        PublicOrderStatusResponse, QaReport, QuoteEstimate, ReportType, ResearchIdeaDto,
+        UpdateOrderRequest, UploadOrderDocxResponse, UploadQaPreviewsResponse,
         WorkerStageSubmitRequest,
     },
     routes::{
@@ -642,20 +643,190 @@ async fn create_order_internal(
     fetch_order_detail(state, &order_id).await
 }
 
-fn client_ip_from_headers(headers: &HeaderMap) -> String {
-    headers
-        .get("cf-connecting-ip")
-        .or_else(|| headers.get("x-forwarded-for"))
-        .or_else(|| headers.get("x-real-ip"))
-        .and_then(|v| v.to_str().ok())
-        .and_then(|s| s.split(',').next())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("unknown")
-        .to_string()
+// ---------- Public Client Intake & Read Order Endpoints ----------
+
+pub fn normalize_phone_digits(raw: &str) -> String {
+    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if let Some(rest) = digits.strip_prefix("620") {
+        format!("62{rest}")
+    } else if let Some(rest) = digits.strip_prefix('0') {
+        format!("62{rest}")
+    } else if digits.starts_with('8') {
+        format!("62{digits}")
+    } else {
+        digits
+    }
 }
 
-// ---------- Public Client Intake Endpoints ----------
+fn mask_client_name(raw: &str) -> String {
+    let masked: Vec<String> = raw
+        .split_whitespace()
+        .filter(|w| !w.is_empty())
+        .map(|word| {
+            let mut chars = word.chars();
+            let first = chars.next().unwrap_or('*');
+            let rest_len = chars.count();
+            if rest_len == 0 {
+                format!("{first}*")
+            } else {
+                format!("{first}{}", "*".repeat(rest_len.min(6)))
+            }
+        })
+        .collect();
+    if masked.is_empty() {
+        "Klien".to_string()
+    } else {
+        masked.join(" ")
+    }
+}
+
+fn public_status_meta(status: OrderStatus) -> (&'static str, &'static str, u8) {
+    match status {
+        OrderStatus::IntakePending => (
+            "Intake Pending",
+            "Order sudah diterima dan sedang menunggu ekstraksi panduan serta estimasi biaya.",
+            14,
+        ),
+        OrderStatus::Quoted => (
+            "Estimasi Siap",
+            "Panduan & estimasi harga sudah dicek. Tim kami akan konfirmasi via WhatsApp.",
+            28,
+        ),
+        OrderStatus::OutlineApproval => (
+            "Review Outline",
+            "Kerangka BAB sedang ditinjau internal sebelum penyusunan dokumen.",
+            42,
+        ),
+        OrderStatus::Drafting => (
+            "Proses Penyusunan & Format",
+            "Dokumen .docx sedang disusun dan dirapikan mengikuti panduan kampus/sekolah.",
+            58,
+        ),
+        OrderStatus::QaReview => (
+            "Audit Kualitas (QA)",
+            "Dokumen sedang dicek kerapian margin, daftar isi, typo, dan kelengkapan data.",
+            74,
+        ),
+        OrderStatus::ReadyToSend => (
+            "Siap Dikirim",
+            "Dokumen sudah lolos QA dan siap dikirimkan ke kamu melalui WhatsApp.",
+            90,
+        ),
+        OrderStatus::CompletedAcc => (
+            "Selesai (ACC)",
+            "Order sudah selesai dan di-ACC. Terima kasih sudah mempercayakan ke diformat.id!",
+            100,
+        ),
+    }
+}
+
+async fn public_read_order_inner(
+    state: &AppState,
+    headers: &HeaderMap,
+    order_code: &str,
+    raw_phone: Option<&str>,
+) -> Result<Json<PublicOrderStatusResponse>, AppError> {
+    let ip = crate::client_ip_from_headers(headers);
+    if let Err(retry_after_secs) = state.intake_rate_limiter.check_window(
+        "public_order_read",
+        &ip,
+        state.config.rate_limits.customer_order_read_max_requests,
+        state.config.rate_limits.customer_order_read_window_secs,
+    ) {
+        return Err(AppError::TooManyRequestsRetry {
+            message: format!(
+                "Terlalu banyak permintaan cek order dari IP ini. Coba lagi dalam {retry_after_secs} detik."
+            ),
+            retry_after_secs,
+        });
+    }
+
+    let normalized_phone = raw_phone
+        .map(normalize_phone_digits)
+        .filter(|s| s.len() >= 8)
+        .ok_or_else(|| {
+            AppError::BadRequest(
+                "Nomor telepon / WhatsApp wajib diisi (minimal 8 digit) untuk verifikasi order."
+                    .to_string(),
+            )
+        })?;
+
+    let row: OrderRow = sqlx::query_as(
+        "SELECT id, order_code, client_name, client_wa, report_type, package_type, deadline_at, \
+         status, raw_notes, guideline_text, raw_docx_extracted_text, extracted_guideline_json, \
+         quote_estimate_json, wa_reply_draft, outline_json, draft_sections_json, \
+         generated_docx_key, generated_docx_filename, generated_docx_size_bytes, qa_report_json, \
+         flywheel_idea_id, created_by, created_at, updated_at, completed_at \
+         FROM orders WHERE UPPER(order_code) = UPPER(?)",
+    )
+    .bind(order_code.trim())
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| {
+        AppError::NotFound("Order tidak ditemukan atau nomor telepon tidak cocok.".to_string())
+    })?;
+
+    if normalize_phone_digits(&row.client_wa) != normalized_phone {
+        return Err(AppError::NotFound(
+            "Order tidak ditemukan atau nomor telepon tidak cocok.".to_string(),
+        ));
+    }
+
+    let status = OrderStatus::from_db(&row.status);
+    let (status_label, status_description, progress_percent) = public_status_meta(status);
+
+    let quote: Option<QuoteEstimate> = row
+        .quote_estimate_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+    let outline_chapters: Vec<String> = row
+        .outline_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str::<Vec<OutlineChapter>>(s).ok())
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|ch| {
+                    if ch.title.trim().is_empty() {
+                        format!("BAB {}", ch.number)
+                    } else {
+                        format!("BAB {} — {}", ch.number, ch.title.trim())
+                    }
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let qa: Option<QaReport> = row
+        .qa_report_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+
+    Ok(Json(PublicOrderStatusResponse {
+        order_code: row.order_code,
+        client_name_masked: mask_client_name(&row.client_name),
+        status,
+        status_label: status_label.to_string(),
+        status_description: status_description.to_string(),
+        progress_percent,
+        report_type: ReportType::from_db(&row.report_type),
+        package_type: PackageType::from_db(&row.package_type),
+        deadline_at: row.deadline_at,
+        estimated_total_idr: quote.as_ref().map(|q| q.total_price_idr),
+        urgency_level: quote.as_ref().map(|q| q.urgency_level.clone()),
+        estimated_pages: quote.as_ref().map(|q| q.estimated_pages),
+        outline_chapters,
+        qa_score: qa.as_ref().map(|q| q.score),
+        needs_client_confirmation_count: qa
+            .as_ref()
+            .map(|q| q.confirmation_markers.len())
+            .unwrap_or(0),
+        has_docx: row.generated_docx_key.is_some(),
+        generated_docx_filename: row.generated_docx_filename,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+        completed_at: row.completed_at,
+    }))
+}
 
 #[utoipa::path(
     post,
@@ -671,7 +842,7 @@ pub async fn public_create_order(
     headers: HeaderMap,
     multipart: Multipart,
 ) -> Result<(StatusCode, Json<PublicOrderCreateResponse>), AppError> {
-    let ip = client_ip_from_headers(&headers);
+    let ip = crate::client_ip_from_headers(&headers);
     if !state
         .intake_rate_limiter
         .check_and_record(&ip, state.config.public_intake_rate_limit_per_hour)
@@ -703,44 +874,47 @@ pub async fn public_create_order(
     get,
     path = "/api/v1/public/orders/{order_code}",
     tag = "Public Intake",
-    params(("order_code" = String, Path, description = "Order tracking code")),
+    params(
+        ("order_code" = String, Path, description = "Order tracking code (e.g. DF-261227-AB12)"),
+        PublicOrderStatusQuery
+    ),
     responses(
-        (status = 200, description = "Public non-PII order status", body = PublicOrderStatusResponse),
-        (status = 404, description = "Order not found")
+        (status = 200, description = "Customer-verified non-PII order status", body = PublicOrderStatusResponse),
+        (status = 400, description = "Missing or invalid phone number"),
+        (status = 404, description = "Order not found or phone mismatch"),
+        (status = 429, description = "Too many order read requests")
     )
 )]
 pub async fn public_order_status(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Path(order_code): Path<String>,
+    Query(query): Query<PublicOrderStatusQuery>,
 ) -> Result<Json<PublicOrderStatusResponse>, AppError> {
-    let row: OrderRow = sqlx::query_as(
-        "SELECT id, order_code, client_name, client_wa, report_type, package_type, deadline_at, \
-         status, raw_notes, guideline_text, raw_docx_extracted_text, extracted_guideline_json, \
-         quote_estimate_json, wa_reply_draft, outline_json, draft_sections_json, \
-         generated_docx_key, generated_docx_filename, generated_docx_size_bytes, qa_report_json, \
-         flywheel_idea_id, created_by, created_at, updated_at, completed_at \
-         FROM orders WHERE UPPER(order_code) = UPPER(?)",
+    let raw_phone = query.phone.or(query.whatsapp).or(query.client_wa);
+    public_read_order_inner(&state, &headers, &order_code, raw_phone.as_deref()).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/public/orders/{order_code}",
+    tag = "Public Intake",
+    params(("order_code" = String, Path, description = "Order tracking code (e.g. DF-261227-AB12)")),
+    request_body = PublicOrderReadRequest,
+    responses(
+        (status = 200, description = "Customer-verified non-PII order status", body = PublicOrderStatusResponse),
+        (status = 400, description = "Missing or invalid phone number"),
+        (status = 404, description = "Order not found or phone mismatch"),
+        (status = 429, description = "Too many order read requests")
     )
-    .bind(order_code.trim())
-    .fetch_optional(&state.pool)
-    .await?
-    .ok_or_else(|| AppError::NotFound("Kode order tidak ditemukan".to_string()))?;
-
-    let quote: Option<QuoteEstimate> = row
-        .quote_estimate_json
-        .as_deref()
-        .and_then(|s| serde_json::from_str(s).ok());
-
-    Ok(Json(PublicOrderStatusResponse {
-        order_code: row.order_code,
-        status: OrderStatus::from_db(&row.status),
-        report_type: ReportType::from_db(&row.report_type),
-        package_type: PackageType::from_db(&row.package_type),
-        deadline_at: row.deadline_at,
-        estimated_total_idr: quote.map(|q| q.total_price_idr),
-        has_docx: row.generated_docx_key.is_some(),
-        updated_at: row.updated_at,
-    }))
+)]
+pub async fn public_order_read(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(order_code): Path<String>,
+    Json(payload): Json<PublicOrderReadRequest>,
+) -> Result<Json<PublicOrderStatusResponse>, AppError> {
+    public_read_order_inner(&state, &headers, &order_code, Some(payload.phone.as_str())).await
 }
 
 // ---------- Authenticated Admin / Agent Orders Endpoints ----------
@@ -2531,4 +2705,25 @@ pub async fn submit_worker_stage(
 
     tx.commit().await?;
     Ok(Json(fetch_order_detail(&state, &id).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_normalize_phone_digits_variants() {
+        assert_eq!(normalize_phone_digits("0812-3456-7890"), "6281234567890");
+        assert_eq!(normalize_phone_digits("+62 812 3456 7890"), "6281234567890");
+        assert_eq!(normalize_phone_digits("62081234567890"), "6281234567890");
+        assert_eq!(normalize_phone_digits("81234567890"), "6281234567890");
+        assert_eq!(normalize_phone_digits("6281234567890"), "6281234567890");
+    }
+
+    #[test]
+    fn test_mask_client_name_hides_pii() {
+        assert_eq!(mask_client_name("Budi Santoso"), "B*** S******");
+        assert_eq!(mask_client_name("A"), "A*");
+        assert_eq!(mask_client_name("   "), "Klien");
+    }
 }

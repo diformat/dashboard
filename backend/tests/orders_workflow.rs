@@ -78,6 +78,7 @@ async fn setup_app() -> (Router, tempfile::TempDir) {
         llm_model: "gpt-4o-mini".to_string(),
         public_intake_rate_limit_per_hour: 5,
         meta_instagram: Default::default(),
+        rate_limits: Default::default(),
         marketing_schedule: Default::default(),
     });
 
@@ -168,12 +169,14 @@ async fn test_full_orders_inbox_docx_qa_flywheel_flow() {
     assert_eq!(created_pub["status"], "intake_pending");
     assert_eq!(created_pub["urgency_level"], "prioritas");
 
-    // Public non-PII status tracking works and does NOT leak client name/WA
+    // Public phone-verified non-PII status tracking works and does NOT leak raw client name/WA
     let track_resp = app
         .clone()
         .oneshot(
             Request::builder()
-                .uri(format!("/api/v1/public/orders/{order_code}"))
+                .uri(format!(
+                    "/api/v1/public/orders/{order_code}?phone=081234567899"
+                ))
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -182,6 +185,12 @@ async fn test_full_orders_inbox_docx_qa_flywheel_flow() {
     assert_eq!(track_resp.status(), StatusCode::OK);
     let track_json = json_body(track_resp).await;
     assert_eq!(track_json["order_code"], order_code);
+    assert!(track_json["client_name_masked"]
+        .as_str()
+        .unwrap()
+        .contains('*'));
+    assert!(track_json["status_label"].as_str().is_some());
+    assert!(track_json["progress_percent"].as_u64().unwrap() > 0);
     assert!(track_json.get("client_name").is_none());
     assert!(track_json.get("client_wa").is_none());
 
@@ -859,4 +868,175 @@ async fn test_external_worker_stage_submission_docx_and_qa_previews() {
         .await
         .unwrap();
     assert_eq!(json_body(final_get).await["status"], "ready_to_send");
+}
+
+#[tokio::test]
+async fn test_customer_order_read_phone_verification_and_rate_limit() {
+    let (app, _tmp) = setup_app().await;
+    let deadline = (Utc::now() + Duration::days(4)).to_rfc3339();
+    let boundary = "CUSTREADBOUNDARY";
+
+    let mp = build_multipart(
+        boundary,
+        &[
+            ("client_name", "Budi Santoso"),
+            ("client_wa", "081234567890"),
+            ("report_type", "kkn"),
+            ("package_type", "paket_rapi"),
+            ("deadline_at", &deadline),
+            ("raw_notes", "Catatan kegiatan KKN selama satu bulan."),
+            (
+                "guideline_text",
+                "Kertas A4, margin 4-4-3-3 cm, Times New Roman 12 pt, spasi 1.5.",
+            ),
+        ],
+        &[],
+    );
+
+    let intake_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/public/orders")
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(mp))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(intake_resp.status(), StatusCode::CREATED);
+    let order_code = json_body(intake_resp).await["order_code"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // Missing phone returns 400
+    let missing_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!("/api/v1/public/orders/{order_code}"))
+                .header("cf-connecting-ip", "198.51.100.1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(missing_resp.status(), StatusCode::BAD_REQUEST);
+
+    // Wrong phone returns 404 (uniform error to avoid order enumeration)
+    let wrong_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/public/orders/{order_code}?phone=081234567899"
+                ))
+                .header("cf-connecting-ip", "198.51.100.1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(wrong_resp.status(), StatusCode::NOT_FOUND);
+
+    // Normalized Indonesian phone via GET succeeds with enriched non-PII payload
+    let get_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri(format!(
+                    "/api/v1/public/orders/{order_code}?phone=%2B62%20812-3456-7890"
+                ))
+                .header("cf-connecting-ip", "198.51.100.1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_ok.status(), StatusCode::OK);
+    let get_json = json_body(get_ok).await;
+    assert_eq!(get_json["order_code"], order_code);
+    assert!(get_json["client_name_masked"]
+        .as_str()
+        .unwrap()
+        .contains('*'));
+    assert!(get_json["status_label"].as_str().is_some());
+    assert!(get_json["progress_percent"].as_u64().unwrap() > 0);
+    assert!(get_json.get("client_name").is_none());
+    assert!(get_json.get("client_wa").is_none());
+
+    // Normalized Indonesian phone via POST on the exact same path also succeeds
+    let post_ok = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/public/orders/{order_code}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("cf-connecting-ip", "198.51.100.1")
+                .body(Body::from(
+                    json!({ "phone": "+62 812-3456-7890" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(post_ok.status(), StatusCode::OK);
+    let post_json = json_body(post_ok).await;
+    assert_eq!(post_json["order_code"], order_code);
+    assert!(post_json["client_name_masked"]
+        .as_str()
+        .unwrap()
+        .contains('*'));
+    assert!(post_json.get("client_name").is_none());
+    assert!(post_json.get("client_wa").is_none());
+
+    // Rate limit enforcement: 30 allowed per window for a fresh IP, 31st returns 429 + Retry-After
+    for _ in 0..30 {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/api/v1/public/orders/{order_code}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header("cf-connecting-ip", "198.51.100.9")
+                    .body(Body::from(json!({ "phone": "081234567890" }).to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
+
+    let blocked = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/public/orders/{order_code}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("cf-connecting-ip", "198.51.100.9")
+                .body(Body::from(json!({ "phone": "081234567890" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), StatusCode::TOO_MANY_REQUESTS);
+    let retry_after: u64 = blocked
+        .headers()
+        .get(header::RETRY_AFTER)
+        .expect("missing Retry-After header")
+        .to_str()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(retry_after > 0);
+    let err_json = json_body(blocked).await;
+    assert_eq!(err_json["error"]["code"], "too_many_requests");
 }

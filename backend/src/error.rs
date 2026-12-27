@@ -40,6 +40,12 @@ pub enum AppError {
     #[error("{0}")]
     TooManyRequests(String),
 
+    #[error("{message}")]
+    TooManyRequestsRetry {
+        message: String,
+        retry_after_secs: u64,
+    },
+
     #[error("{0}")]
     BadGateway(String),
 
@@ -56,7 +62,9 @@ impl AppError {
             AppError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found"),
             AppError::Conflict(_) => (StatusCode::CONFLICT, "conflict"),
             AppError::PayloadTooLarge(_) => (StatusCode::PAYLOAD_TOO_LARGE, "payload_too_large"),
-            AppError::TooManyRequests(_) => (StatusCode::TOO_MANY_REQUESTS, "too_many_requests"),
+            AppError::TooManyRequests(_) | AppError::TooManyRequestsRetry { .. } => {
+                (StatusCode::TOO_MANY_REQUESTS, "too_many_requests")
+            }
             AppError::BadGateway(_) => (StatusCode::BAD_GATEWAY, "upstream_error"),
             AppError::Internal(_) => (StatusCode::INTERNAL_SERVER_ERROR, "internal_error"),
         }
@@ -66,6 +74,12 @@ impl AppError {
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
         let (status, code) = self.status_and_code();
+        let retry_after = match &self {
+            AppError::TooManyRequestsRetry {
+                retry_after_secs, ..
+            } => Some((*retry_after_secs).max(1)),
+            _ => None,
+        };
         let message = match &self {
             AppError::Internal(inner) => {
                 tracing::error!(error = %inner, "Internal server error");
@@ -81,7 +95,16 @@ impl IntoResponse for AppError {
             },
         };
 
-        (status, Json(body)).into_response()
+        if let Some(secs) = retry_after {
+            (
+                status,
+                [(axum::http::header::RETRY_AFTER, secs.to_string())],
+                Json(body),
+            )
+                .into_response()
+        } else {
+            (status, Json(body)).into_response()
+        }
     }
 }
 

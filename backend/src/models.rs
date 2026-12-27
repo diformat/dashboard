@@ -751,16 +751,41 @@ pub struct PublicOrderCreateResponse {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+pub struct PublicOrderStatusQuery {
+    pub phone: Option<String>,
+    pub whatsapp: Option<String>,
+    pub client_wa: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct PublicOrderReadRequest {
+    #[serde(alias = "whatsapp", alias = "client_wa")]
+    pub phone: String,
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct PublicOrderStatusResponse {
     pub order_code: String,
+    pub client_name_masked: String,
     pub status: OrderStatus,
+    pub status_label: String,
+    pub status_description: String,
+    pub progress_percent: u8,
     pub report_type: ReportType,
     pub package_type: PackageType,
     pub deadline_at: String,
     pub estimated_total_idr: Option<i64>,
+    pub urgency_level: Option<String>,
+    pub estimated_pages: Option<i64>,
+    pub outline_chapters: Vec<String>,
+    pub qa_score: Option<i64>,
+    pub needs_client_confirmation_count: usize,
     pub has_docx: bool,
+    pub generated_docx_filename: Option<String>,
+    pub created_at: String,
     pub updated_at: String,
+    pub completed_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]

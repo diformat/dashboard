@@ -209,6 +209,10 @@ Buka `http://localhost:5173`, lalu login memakai `ADMIN_USERNAME` (default `admi
 | `MARKETING_WEEKLY_DAY` | `monday` | Hari eksekusi otomatis mingguan (`monday`..`sunday`). |
 | `MARKETING_WEEKLY_HOUR_UTC` | `1` | Jam UTC eksekusi otomatis (`1` = `08:00 WIB`). |
 | `PUBLIC_INTAKE_RATE_LIMIT_PER_HOUR` | `20` | Batas pengiriman form publik `/api/v1/public/orders` per IP per jam. |
+| `ADMIN_LOGIN_RATE_LIMIT_MAX` | `10` | Batas percobaan login admin (`POST /api/v1/auth/login`) per IP dalam window. |
+| `ADMIN_LOGIN_RATE_LIMIT_WINDOW_SECS` | `900` | Durasi window rate limit login admin (detik; default 15 menit). |
+| `PUBLIC_ORDER_READ_RATE_LIMIT_MAX` | `30` | Batas cek status order (`GET`/`POST /api/v1/public/orders/{order_code}`) per IP dalam window. |
+| `PUBLIC_ORDER_READ_RATE_LIMIT_WINDOW_SECS` | `900` | Durasi window rate limit cek status order (detik; default 15 menit). |
 | `META_APP_ID` | *(opsional)* | Meta App ID untuk Instagram API with Unified Login. |
 | `META_APP_SECRET` | *(opsional)* | Meta App Secret (dipakai server-side untuk code exchange, HMAC webhook, & `signed_request`). |
 | `META_UNIFIED_LOGIN_CONFIG_ID` | *(opsional)* | Facebook Login for Business Configuration ID (`config_id`). |
@@ -223,7 +227,7 @@ Buka `http://localhost:5173`, lalu login memakai `ADMIN_USERNAME` (default `admi
 | `META_ALLOW_INSECURE_MEDIA_URLS` | `false` | Izinkan URL non-HTTPS hanya untuk testing lokal/mock server. |
 | `META_CONTAINER_POLL_INTERVAL_MS` | `2000` | Jeda polling status container media Meta (ms). |
 | `META_CONTAINER_POLL_MAX_ATTEMPTS` | `20` | Maksimal percobaan polling container hingga `FINISHED`. |
-| `PUBLIC_API_BASE_URL` | `http://localhost:8080` | Variabel **frontend**: URL publik backend Axum. |
+| `PUBLIC_API_BASE_URL` | `https://api.diformat.id` | Variabel **frontend**: URL publik backend Axum. |
 
 ### Cara Setup Cloudflare R2 (Production)
 1. Buka **Cloudflare Dashboard → R2 Object Storage** → buat bucket baru (mis. `diformat-media`).

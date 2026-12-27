@@ -75,6 +75,25 @@ impl Default for MarketingScheduleConfig {
 }
 
 #[derive(Debug, Clone)]
+pub struct RateLimitConfig {
+    pub admin_login_max_attempts: usize,
+    pub admin_login_window_secs: u64,
+    pub customer_order_read_max_requests: usize,
+    pub customer_order_read_window_secs: u64,
+}
+
+impl Default for RateLimitConfig {
+    fn default() -> Self {
+        Self {
+            admin_login_max_attempts: 10,
+            admin_login_window_secs: 900,
+            customer_order_read_max_requests: 30,
+            customer_order_read_window_secs: 900,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Config {
     pub host: String,
     pub port: u16,
@@ -96,6 +115,7 @@ pub struct Config {
     pub llm_api_key: Option<String>,
     pub llm_model: String,
     pub public_intake_rate_limit_per_hour: usize,
+    pub rate_limits: RateLimitConfig,
     pub meta_instagram: MetaInstagramConfig,
     pub marketing_schedule: MarketingScheduleConfig,
 }
@@ -366,6 +386,50 @@ impl Config {
             hour_utc: marketing_hour_utc,
         };
 
+        let rl_defaults = RateLimitConfig::default();
+        let parse_usize_env = |name: &str, default: usize| -> Result<usize, String> {
+            env::var(name)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map(|v| {
+                    v.trim()
+                        .parse::<usize>()
+                        .map_err(|e| format!("Invalid {name}: {e}"))
+                })
+                .transpose()
+                .map(|v| v.unwrap_or(default))
+        };
+        let parse_u64_env = |name: &str, default: u64| -> Result<u64, String> {
+            env::var(name)
+                .ok()
+                .filter(|v| !v.trim().is_empty())
+                .map(|v| {
+                    v.trim()
+                        .parse::<u64>()
+                        .map_err(|e| format!("Invalid {name}: {e}"))
+                })
+                .transpose()
+                .map(|v| v.unwrap_or(default))
+        };
+        let rate_limits = RateLimitConfig {
+            admin_login_max_attempts: parse_usize_env(
+                "ADMIN_LOGIN_RATE_LIMIT_MAX",
+                rl_defaults.admin_login_max_attempts,
+            )?,
+            admin_login_window_secs: parse_u64_env(
+                "ADMIN_LOGIN_RATE_LIMIT_WINDOW_SECS",
+                rl_defaults.admin_login_window_secs,
+            )?,
+            customer_order_read_max_requests: parse_usize_env(
+                "PUBLIC_ORDER_READ_RATE_LIMIT_MAX",
+                rl_defaults.customer_order_read_max_requests,
+            )?,
+            customer_order_read_window_secs: parse_u64_env(
+                "PUBLIC_ORDER_READ_RATE_LIMIT_WINDOW_SECS",
+                rl_defaults.customer_order_read_window_secs,
+            )?,
+        };
+
         Ok(Self {
             host,
             port,
@@ -387,6 +451,7 @@ impl Config {
             llm_api_key,
             llm_model,
             public_intake_rate_limit_per_hour,
+            rate_limits,
             meta_instagram,
             marketing_schedule,
         })

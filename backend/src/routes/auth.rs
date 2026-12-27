@@ -1,4 +1,4 @@
-use axum::{extract::State, Json};
+use axum::{extract::State, http::HeaderMap, Json};
 use chrono::Utc;
 
 use crate::{
@@ -15,13 +15,30 @@ use crate::{
     request_body = LoginRequest,
     responses(
         (status = 200, description = "Authenticated successfully", body = LoginResponse),
-        (status = 401, description = "Invalid credentials")
+        (status = 401, description = "Invalid credentials"),
+        (status = 429, description = "Too many login attempts")
     )
 )]
 pub async fn login(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Json(payload): Json<LoginRequest>,
 ) -> Result<Json<LoginResponse>, AppError> {
+    let ip = crate::client_ip_from_headers(&headers);
+    if let Err(retry_after_secs) = state.intake_rate_limiter.check_window(
+        "admin_login",
+        &ip,
+        state.config.rate_limits.admin_login_max_attempts,
+        state.config.rate_limits.admin_login_window_secs,
+    ) {
+        return Err(AppError::TooManyRequestsRetry {
+            message: format!(
+                "Terlalu banyak percobaan login dari IP ini. Silakan coba lagi dalam {retry_after_secs} detik."
+            ),
+            retry_after_secs,
+        });
+    }
+
     let row: Option<(String, String, String)> =
         sqlx::query_as("SELECT id, username, password_hash FROM admin_users WHERE username = ?")
             .bind(payload.username.trim())

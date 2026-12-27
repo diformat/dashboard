@@ -1703,6 +1703,7 @@ mod tests {
                 token_encryption_key: Some("encryption-key-override".to_string()),
                 ..MetaInstagramConfig::default()
             },
+            rate_limits: Default::default(),
             marketing_schedule: Default::default(),
         }
     }

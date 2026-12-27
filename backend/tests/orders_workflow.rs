@@ -1040,3 +1040,598 @@ async fn test_customer_order_read_phone_verification_and_rate_limit() {
     let err_json = json_body(blocked).await;
     assert_eq!(err_json["error"]["code"], "too_many_requests");
 }
+
+#[tokio::test]
+async fn test_executive_client_files_state_rollback_and_revision_log() {
+    let (app, _tmp) = setup_app().await;
+    let jwt = login_admin(&app).await;
+
+    // Create a scoped orders:write API key (non-admin) to verify 403 on Executive-only routes
+    let key_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/api-keys")
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "name": "ext-worker", "scopes": ["orders:read", "orders:write"] })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(key_resp.status(), StatusCode::CREATED);
+    let worker_key = json_body(key_resp).await["raw_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let png_1x1: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+
+    // Create order with initial raw_notes v1, raw_docx txt v1, and 1 initial photo
+    let deadline = (Utc::now() + Duration::days(5)).to_rfc3339();
+    let mp = build_multipart(
+        "EXECBOUND1",
+        &[
+            ("client_name", "Dina Lestari"),
+            ("client_wa", "081298765432"),
+            ("report_type", "pkl"),
+            ("package_type", "paket_lengkap"),
+            ("deadline_at", &deadline),
+            ("raw_notes", "Catatan mentah versi 1 sebelum revisi klien."),
+            (
+                "guideline_text",
+                "Kertas A4, margin 4-4-3-3 cm, Times New Roman 12 pt, spasi 1.5.",
+            ),
+        ],
+        &[
+            (
+                "raw_docx",
+                "draft_lama.txt",
+                "text/plain",
+                b"ISI_LAMA_DOKUMEN_V1".to_vec(),
+            ),
+            ("photos", "foto_awal.png", "image/png", png_1x1.clone()),
+        ],
+    );
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/orders")
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    "multipart/form-data; boundary=EXECBOUND1",
+                )
+                .body(Body::from(mp))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let created = json_body(create_resp).await;
+    let order_id = created["id"].as_str().unwrap().to_string();
+    let files_init = created["files"].as_array().unwrap();
+    let raw_file_id = files_init
+        .iter()
+        .find(|f| f["file_kind"] == "raw_docx")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let photo_file_id = files_init
+        .iter()
+        .find(|f| f["file_kind"] == "photo")
+        .unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(created["raw_docx_extracted_text"]
+        .as_str()
+        .unwrap()
+        .contains("ISI_LAMA_DOKUMEN_V1"));
+
+    // Non-admin API key with orders:write must get 403 on Executive-only endpoints
+    let rep_mp_forbid = build_multipart(
+        "FORBIDREP",
+        &[],
+        &[("file", "baru.txt", "text/plain", b"x".to_vec())],
+    );
+    let forbid_put = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/orders/{order_id}/files/{raw_file_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {worker_key}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    "multipart/form-data; boundary=FORBIDREP",
+                )
+                .body(Body::from(rep_mp_forbid))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forbid_put.status(), StatusCode::FORBIDDEN);
+
+    let forbid_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/orders/{order_id}/files/{photo_file_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {worker_key}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forbid_del.status(), StatusCode::FORBIDDEN);
+
+    let forbid_state = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/state"))
+                .header(header::AUTHORIZATION, format!("Bearer {worker_key}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "target_status": "quoted" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forbid_state.status(), StatusCode::FORBIDDEN);
+
+    // Move order forward to `drafting` via outline approval
+    let quote_perm_id = created["pending_permissions"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let app_q = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/permissions/{quote_perm_id}/decide"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "decision": "approve" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(app_q.status(), StatusCode::OK);
+
+    let gen_outline = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/agents/generate-outline"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(gen_outline.status(), StatusCode::OK);
+    let outline_perm_id = json_body(gen_outline).await["pending_permissions"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    let app_o = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/permissions/{outline_perm_id}/decide"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "decision": "approve" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(app_o.status(), StatusCode::OK);
+
+    // Cycle 1: Upload docx v1 + 2 QA preview PNGs + submit QA v1 -> creates Rev #1
+    let docx_v1 = b"PK\x03\x04\x14\x00\x00\x00cycle-1-docx-v1-bytes".to_vec();
+    let up_v1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/docx"))
+                .header(header::AUTHORIZATION, format!("Bearer {worker_key}"))
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=DOCXV1")
+                .body(Body::from(build_multipart(
+                    "DOCXV1",
+                    &[],
+                    &[(
+                        "docx",
+                        "laporan_v1.docx",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        docx_v1.clone(),
+                    )],
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(up_v1.status(), StatusCode::OK);
+
+    let pv_v1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/qa-previews"))
+                .header(header::AUTHORIZATION, format!("Bearer {worker_key}"))
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=PVV1")
+                .body(Body::from(build_multipart(
+                    "PVV1",
+                    &[],
+                    &[
+                        ("previews", "v1-p1.png", "image/png", png_1x1.clone()),
+                        ("previews", "v1-p2.png", "image/png", png_1x1.clone()),
+                    ],
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pv_v1.status(), StatusCode::OK);
+
+    let qa_v1_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/worker/qa"))
+                .header(header::AUTHORIZATION, format!("Bearer {worker_key}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "build_version": "v1",
+                        "qa_report": {
+                            "score": 82,
+                            "passed": true,
+                            "typos": [],
+                            "term_consistency": [],
+                            "chapter_completeness": [],
+                            "confirmation_markers": [],
+                            "checklist": [],
+                            "summary": "QA putaran 1"
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(qa_v1_resp.status(), StatusCode::OK);
+    let qa_v1 = json_body(qa_v1_resp).await;
+    assert_eq!(qa_v1["revisions"].as_array().unwrap().len(), 1);
+    let rev1 = &qa_v1["revisions"][0];
+    let rev1_id = rev1["id"].as_str().unwrap().to_string();
+    assert_eq!(rev1["revision_number"], 1);
+    assert_eq!(
+        rev1["raw_notes_snapshot"],
+        "Catatan mentah versi 1 sebelum revisi klien."
+    );
+    let rev1_preview_urls: Vec<String> = rev1["qa_preview_files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["url"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(rev1_preview_urls.len(), 2);
+
+    // Move to completed_acc to verify completed_at gets cleared on rollback
+    let to_done = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/orders/{order_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "status": "completed_acc" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(to_done.status(), StatusCode::OK);
+    assert!(json_body(to_done).await["completed_at"].is_string());
+
+    // Executive edits client files: add missing photo, replace raw_docx, delete initial photo
+    let add_photo = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/files"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    "multipart/form-data; boundary=ADDPHOTO",
+                )
+                .body(Body::from(build_multipart(
+                    "ADDPHOTO",
+                    &[],
+                    &[("photos", "foto_susulan.png", "image/png", png_1x1.clone())],
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(add_photo.status(), StatusCode::OK);
+
+    let replace_raw = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri(format!("/api/v1/orders/{order_id}/files/{raw_file_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    "multipart/form-data; boundary=REPLRAW",
+                )
+                .body(Body::from(build_multipart(
+                    "REPLRAW",
+                    &[("file_kind", "raw_docx")],
+                    &[(
+                        "file",
+                        "draft_baru_v2.txt",
+                        "text/plain",
+                        b"ISI_BARU_REVISI_V2".to_vec(),
+                    )],
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(replace_raw.status(), StatusCode::OK);
+    let rep_json = json_body(replace_raw).await;
+    let extracted_after_replace = rep_json["raw_docx_extracted_text"].as_str().unwrap();
+    assert!(extracted_after_replace.contains("ISI_BARU_REVISI_V2"));
+    assert!(!extracted_after_replace.contains("ISI_LAMA_DOKUMEN_V1"));
+
+    let del_photo = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/orders/{order_id}/files/{photo_file_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_photo.status(), StatusCode::OK);
+    let del_json = json_body(del_photo).await;
+    assert!(!del_json["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["id"] == photo_file_id));
+
+    // Executive updates raw_notes to v2 (should NOT create duplicate rev since v1 already archived)
+    let upd_notes = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/orders/{order_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "raw_notes": "Catatan mentah versi 2 (Source of Truth terbaru)." })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(upd_notes.status(), StatusCode::OK);
+    assert_eq!(
+        json_body(upd_notes).await["revisions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    // Rollback completed_acc -> drafting with reason: clears completed_at, no duplicate rev
+    let rollback_1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/state"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "target_status": "drafting",
+                        "reason": "Revisi klien ronde 2"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rollback_1.status(), StatusCode::OK);
+    let rb1_json = json_body(rollback_1).await;
+    assert_eq!(rb1_json["status"], "drafting");
+    assert!(rb1_json["completed_at"].is_null());
+    assert_eq!(rb1_json["revisions"].as_array().unwrap().len(), 1);
+
+    // Cycle 2: Upload docx v2 + 1 QA preview PNG + submit QA v2 -> creates Rev #2
+    let docx_v2 = b"PK\x03\x04\x14\x00\x00\x00cycle-2-docx-v2-bytes-updated".to_vec();
+    let up_v2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/docx"))
+                .header(header::AUTHORIZATION, format!("Bearer {worker_key}"))
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=DOCXV2")
+                .body(Body::from(build_multipart(
+                    "DOCXV2",
+                    &[],
+                    &[(
+                        "docx",
+                        "laporan_v2.docx",
+                        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                        docx_v2.clone(),
+                    )],
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(up_v2.status(), StatusCode::OK);
+
+    let pv_v2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/qa-previews"))
+                .header(header::AUTHORIZATION, format!("Bearer {worker_key}"))
+                .header(header::CONTENT_TYPE, "multipart/form-data; boundary=PVV2")
+                .body(Body::from(build_multipart(
+                    "PVV2",
+                    &[],
+                    &[("previews", "v2-p1.png", "image/png", png_1x1.clone())],
+                )))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pv_v2.status(), StatusCode::OK);
+
+    let qa_v2_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/worker/qa"))
+                .header(header::AUTHORIZATION, format!("Bearer {worker_key}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "build_version": "v2",
+                        "qa_report": {
+                            "score": 96,
+                            "passed": true,
+                            "typos": [],
+                            "term_consistency": [],
+                            "chapter_completeness": [],
+                            "confirmation_markers": [],
+                            "checklist": [],
+                            "summary": "QA putaran 2 lolos"
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(qa_v2_resp.status(), StatusCode::OK);
+    let qa_v2 = json_body(qa_v2_resp).await;
+    assert_eq!(
+        qa_v2["raw_notes"],
+        "Catatan mentah versi 2 (Source of Truth terbaru)."
+    );
+    assert_eq!(qa_v2["revisions"].as_array().unwrap().len(), 2);
+    assert_eq!(qa_v2["revisions"][0]["revision_number"], 2);
+    assert_eq!(qa_v2["revisions"][1]["revision_number"], 1);
+    assert_eq!(
+        qa_v2["revisions"][1]["raw_notes_snapshot"],
+        "Catatan mentah versi 1 sebelum revisi klien."
+    );
+    let active_qa_previews: usize = qa_v2["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["file_kind"] == "qa_preview")
+        .count();
+    assert_eq!(active_qa_previews, 1);
+
+    // Rev #1 docx download still returns exact cycle-1 bytes
+    let rev1_dl = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!(
+                    "/api/v1/orders/{order_id}/revisions/{rev1_id}/docx"
+                ))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rev1_dl.status(), StatusCode::OK);
+    let rev1_bytes = rev1_dl.into_body().collect().await.unwrap().to_bytes();
+    assert_eq!(rev1_bytes.as_ref(), docx_v1.as_slice());
+
+    // Rev #1 preview image URLs are STILL accessible (200 OK) even after v2 replacement
+    for url in rev1_preview_urls {
+        let path = url.strip_prefix("http://localhost:8080").unwrap_or(&url);
+        let pv_get = app
+            .clone()
+            .oneshot(Request::builder().uri(path).body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(pv_get.status(), StatusCode::OK);
+    }
+
+    // Active order has pending `order_qa` permission; rolling back qa_review -> quoted closes it
+    assert_eq!(qa_v2["pending_permissions"].as_array().unwrap().len(), 1);
+    let rollback_2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/state"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "target_status": "quoted",
+                        "reason": "Kembali susun outline ulang"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rollback_2.status(), StatusCode::OK);
+    let rb2_json = json_body(rollback_2).await;
+    assert_eq!(rb2_json["status"], "quoted");
+    assert_eq!(rb2_json["pending_permissions"].as_array().unwrap().len(), 0);
+}

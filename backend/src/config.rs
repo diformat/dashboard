@@ -151,7 +151,9 @@ impl Config {
             .filter(|v| !v.trim().is_empty());
 
         let cors_allowed_origins: Vec<String> = env::var("CORS_ALLOWED_ORIGINS")
-            .unwrap_or_else(|_| "http://localhost:5173,http://127.0.0.1:5173".to_string())
+            .unwrap_or_else(|_| {
+                "https://dashboard.diformat.id,https://diformat.id,https://www.diformat.id,http://localhost:5173,http://127.0.0.1:5173".to_string()
+            })
             .split(',')
             .map(|s| s.trim().trim_end_matches('/').to_string())
             .filter(|s| !s.is_empty())

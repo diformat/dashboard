@@ -520,6 +520,18 @@ impl OrderStatus {
             _ => None,
         }
     }
+
+    pub fn stage_index(&self) -> usize {
+        match self {
+            OrderStatus::IntakePending => 0,
+            OrderStatus::Quoted => 1,
+            OrderStatus::OutlineApproval => 2,
+            OrderStatus::Drafting => 3,
+            OrderStatus::QaReview => 4,
+            OrderStatus::ReadyToSend => 5,
+            OrderStatus::CompletedAcc => 6,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -678,12 +690,53 @@ pub struct OrderDto {
     pub files: Vec<OrderFileDto>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OrderRevisionFileMeta {
+    pub id: String,
+    pub file_kind: String,
+    pub filename: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OrderRevisionPreviewFile {
+    pub filename: String,
+    pub storage_key: String,
+    pub mime_type: String,
+    pub size_bytes: i64,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct OrderRevisionDto {
+    pub id: String,
+    pub order_id: String,
+    pub revision_number: i64,
+    pub trigger_event: String,
+    pub status_at_snapshot: OrderStatus,
+    pub note: Option<String>,
+    pub raw_notes_snapshot: String,
+    pub guideline_text_snapshot: String,
+    pub raw_docx_extracted_text_snapshot: String,
+    pub client_files: Vec<OrderRevisionFileMeta>,
+    pub draft_sections: Option<Vec<DraftChapter>>,
+    pub generated_docx_filename: Option<String>,
+    pub generated_docx_size_bytes: Option<i64>,
+    pub qa_report: Option<QaReport>,
+    pub qa_preview_files: Vec<OrderRevisionPreviewFile>,
+    pub created_by: String,
+    pub created_at: String,
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct OrderDetailDto {
     #[serde(flatten)]
     pub order: OrderDto,
     pub activities: Vec<OrderActivityDto>,
     pub pending_permissions: Vec<PermissionRequestDto>,
+    pub revisions: Vec<OrderRevisionDto>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -737,6 +790,13 @@ pub struct UpdateOrderRequest {
     pub quote_estimate: Option<QuoteEstimate>,
     pub wa_reply_draft: Option<String>,
     pub outline: Option<Vec<OutlineChapter>>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct TransitionOrderStateRequest {
+    pub target_status: OrderStatus,
+    pub reason: Option<String>,
+    pub archive_snapshot: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]

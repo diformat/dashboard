@@ -62,10 +62,10 @@ mv -f "$APP_DIR/diformat-dashboard.new" "$APP_DIR/diformat-dashboard"
 echo "Binary diperbarui di $APP_DIR/diformat-dashboard"
 
 if command -v systemctl >/dev/null 2>&1; then
-  if systemctl --user list-unit-files | grep -q "^${SERVICE_NAME}\.service"; then
+  if systemctl --user cat "${SERVICE_NAME}.service" >/dev/null 2>&1; then
     systemctl --user restart "$SERVICE_NAME"
     systemctl --user --no-pager status "$SERVICE_NAME" || true
-  elif systemctl list-unit-files | grep -q "^${SERVICE_NAME}\.service"; then
+  elif systemctl cat "${SERVICE_NAME}.service" >/dev/null 2>&1; then
     if [ "$(id -u)" -eq 0 ]; then
       systemctl restart "$SERVICE_NAME"
       systemctl --no-pager status "$SERVICE_NAME" || true

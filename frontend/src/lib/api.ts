@@ -28,6 +28,7 @@ import type {
 	ResearchListResponse,
 	StartInstagramOAuthResponse,
 	StatsResponse,
+	TransitionOrderStatePayload,
 	UpdateCarouselPayload,
 	UpdateInstagramConfigPayload,
 	UpdateOrderPayload,
@@ -346,6 +347,27 @@ export const api = {
 			body: formData
 		}),
 
+	replaceOrderFile: (orderId: string, fileId: string, file: File, fileKind?: string) => {
+		const fd = new FormData();
+		if (fileKind) fd.set('file_kind', fileKind);
+		fd.append('file', file);
+		return request<OrderDetail>(`/api/v1/orders/${orderId}/files/${fileId}`, {
+			method: 'PUT',
+			body: fd
+		});
+	},
+
+	deleteOrderFile: (orderId: string, fileId: string) =>
+		request<OrderDetail>(`/api/v1/orders/${orderId}/files/${fileId}`, {
+			method: 'DELETE'
+		}),
+
+	transitionOrderState: (orderId: string, payload: TransitionOrderStatePayload) =>
+		request<OrderDetail>(`/api/v1/orders/${orderId}/state`, {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		}),
+
 	runOrderExtractQuote: (id: string) =>
 		request<OrderDetail>(`/api/v1/orders/${id}/agents/extract-quote`, {
 			method: 'POST'
@@ -383,6 +405,38 @@ export const api = {
 		const disp = response.headers.get('content-disposition') ?? '';
 		const match = disp.match(/filename="?([^";]+)"?/i);
 		const filename = match?.[1] ?? 'laporan-diformat.docx';
+		const blob = await response.blob();
+		return { blob, filename };
+	},
+
+	downloadOrderRevisionDocxBlob: async (
+		orderId: string,
+		revisionId: string
+	): Promise<{ blob: Blob; filename: string }> => {
+		const base = getApiBaseUrl();
+		const token = getStoredToken();
+		const headers = new Headers();
+		if (token) {
+			headers.set('Authorization', `Bearer ${token}`);
+		}
+		const response = await fetch(
+			`${base}/api/v1/orders/${orderId}/revisions/${revisionId}/docx`,
+			{ headers }
+		);
+		if (!response.ok) {
+			const text = await response.text();
+			let msg = `Download gagal (${response.status})`;
+			try {
+				const parsed = JSON.parse(text) as { error?: { message?: string } };
+				if (parsed?.error?.message) msg = parsed.error.message;
+			} catch {
+				// fallback message
+			}
+			throw new ApiError(response.status, 'download_failed', msg);
+		}
+		const disp = response.headers.get('content-disposition') ?? '';
+		const match = disp.match(/filename="?([^";]+)"?/i);
+		const filename = match?.[1] ?? 'revisi-laporan-diformat.docx';
 		const blob = await response.blob();
 		return { blob, filename };
 	},

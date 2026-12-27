@@ -301,9 +301,47 @@ export interface Order {
 	files: OrderFile[];
 }
 
+export interface OrderRevisionFileMeta {
+	id: string;
+	file_kind: string;
+	filename: string;
+	mime_type: string;
+	size_bytes: number;
+	created_at: string;
+}
+
+export interface OrderRevisionPreviewFile {
+	filename: string;
+	storage_key: string;
+	mime_type: string;
+	size_bytes: number;
+	url: string;
+}
+
+export interface OrderRevision {
+	id: string;
+	order_id: string;
+	revision_number: number;
+	trigger_event: string;
+	status_at_snapshot: OrderStatus;
+	note: string | null;
+	raw_notes_snapshot: string;
+	guideline_text_snapshot: string;
+	raw_docx_extracted_text_snapshot: string;
+	client_files: OrderRevisionFileMeta[];
+	draft_sections: DraftChapter[] | null;
+	generated_docx_filename: string | null;
+	generated_docx_size_bytes: number | null;
+	qa_report: QaReport | null;
+	qa_preview_files: OrderRevisionPreviewFile[];
+	created_by: string;
+	created_at: string;
+}
+
 export interface OrderDetail extends Order {
 	activities: OrderActivity[];
 	pending_permissions: PermissionRequest[];
+	revisions: OrderRevision[];
 }
 
 export interface OrderListResponse {
@@ -343,6 +381,12 @@ export interface UpdateOrderPayload {
 	quote_estimate?: QuoteEstimate;
 	wa_reply_draft?: string;
 	outline?: OutlineChapter[];
+}
+
+export interface TransitionOrderStatePayload {
+	target_status: OrderStatus;
+	reason?: string;
+	archive_snapshot?: boolean;
 }
 
 export interface PublicOrderCreateResponse {

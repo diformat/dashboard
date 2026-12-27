@@ -15,23 +15,33 @@
 	} from '#lib/format.ts';
 	import { inbox } from '#lib/stores/inbox.svelte.ts';
 	import { toast } from '#lib/stores/toast.svelte.ts';
-	import type { OrderDetail, OrderStatus } from '#lib/types.ts';
+	import type { OrderActivity, OrderDetail, OrderRevision, OrderStatus } from '#lib/types.ts';
 	import {
 		ArrowLeft,
 		CheckCircle2,
+		ChevronDown,
+		ChevronUp,
 		Copy,
 		Download,
 		ExternalLink,
 		FileCheck2,
 		FileText,
+		History,
 		Inbox,
 		Lock,
 		MessageSquare,
+		Pencil,
 		Play,
+		Plus,
+		RefreshCw,
+		RotateCcw,
+		Save,
 		ShieldAlert,
 		ShieldCheck,
 		Sparkles,
 		Trash2,
+		Upload,
+		X,
 		AlertTriangle
 	} from 'lucide-svelte';
 
@@ -42,6 +52,29 @@
 	let copiedWa = $state(false);
 	let copiedMissingWa = $state(false);
 	let showDeleteConfirm = $state(false);
+
+	// Executive State Transition / Rollback Modal
+	let showStateModal = $state(false);
+	let targetStatus = $state<OrderStatus>('drafting');
+	let stateReason = $state('');
+	let archiveSnapshot = $state(true);
+
+	// Executive Client File Manager
+	let showAddFiles = $state(false);
+	let addFileKind = $state<'raw_docx' | 'guideline' | 'photo'>('photo');
+	let addFilesSelected = $state<File[]>([]);
+	let confirmDeleteFileId = $state<string | null>(null);
+	let replacingFileId = $state<string | null>(null);
+	let replacingFileKind = $state<string>('photo');
+	let replaceInputEl = $state<HTMLInputElement | null>(null);
+
+	// Editable Source of Truth (raw_notes & guideline_text)
+	let editingSource = $state(false);
+	let editRawNotes = $state('');
+	let editGuidelineText = $state('');
+
+	// Revision Log Expand State
+	let expandedRevs = $state<Record<string, boolean>>({});
 
 	const pipelineSteps: OrderStatus[] = [
 		'intake_pending',
@@ -61,6 +94,12 @@
 	);
 	const clientFiles = $derived((order?.files ?? []).filter((f) => f.file_kind !== 'qa_preview'));
 	const qaPreviewFiles = $derived((order?.files ?? []).filter((f) => f.file_kind === 'qa_preview'));
+	const hasGeneratedArtifacts = $derived(
+		order !== null && (Boolean(order.generated_docx_filename) || order.qa_report !== null)
+	);
+	const isModalRollback = $derived(
+		order !== null && pipelineSteps.indexOf(targetStatus) < pipelineSteps.indexOf(order.status)
+	);
 	const qaMissingItemsWa = $derived.by(() => {
 		const perm = order?.pending_permissions?.find((p) => p.gate_type === 'order_qa');
 		const raw = perm?.payload?.missing_items_wa;
@@ -76,6 +115,220 @@
 				text: p,
 				highlight: p.toUpperCase().startsWith('[PERLU KONFIRMASI KLIEN')
 			}));
+	}
+
+	function acceptForKind(kind: string): string {
+		if (kind === 'raw_docx') return '.docx,.txt,.md';
+		if (kind === 'photo') return '.png,.jpg,.jpeg,.webp';
+		return '.pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp';
+	}
+
+	function fileKindLabel(kind: string): string {
+		if (kind === 'raw_docx') return 'Dokumen Mentah';
+		if (kind === 'guideline') return 'Panduan Format';
+		if (kind === 'photo') return 'Foto Kegiatan';
+		return kind;
+	}
+
+	function revisionTriggerLabel(trigger: string): string {
+		if (trigger === 'qa_completed') return 'Audit QA Selesai';
+		if (trigger === 'worker_qa_submitted') return 'QA Worker Masuk';
+		if (trigger === 'docx_replaced') return 'Sebelum Ganti .docx';
+		if (trigger === 'source_updated') return 'Sebelum Ubah Catatan';
+		if (trigger === 'status_reverted') return 'Sebelum Mundur State';
+		if (trigger === 'status_changed') return 'Perubahan State';
+		return trigger;
+	}
+
+	function activityActionLabel(action: string): string {
+		if (action === 'created') return 'Order dibuat';
+		if (action === 'updated') return 'Data order diperbarui';
+		if (action === 'status_changed') return 'Status order berubah';
+		if (action === 'status_reverted') return 'State dikembalikan (revisi)';
+		if (action === 'files_added') return 'File klien ditambahkan';
+		if (action === 'client_file_replaced') return 'File klien diganti';
+		if (action === 'client_file_deleted') return 'File klien dihapus';
+		if (action === 'docx_built') return 'File .docx dirakit';
+		if (action === 'worker_docx_uploaded') return 'Worker mengunggah .docx';
+		if (action === 'worker_qa_previews_uploaded') return 'Preview halaman QA diunggah';
+		if (action === 'worker_stage_submitted') return 'Worker mengirim laporan tahap';
+		if (action === 'qa_reviewed') return 'Audit QA selesai';
+		if (action === 'quote_approved') return 'Quote & panduan di-ACC';
+		if (action === 'quote_rejected') return 'Quote diminta revisi';
+		if (action === 'outline_approved') return 'Outline di-ACC';
+		if (action === 'outline_rejected') return 'Outline diminta revisi';
+		if (action === 'qa_approved') return 'Hasil QA di-ACC';
+		if (action === 'qa_rejected') return 'Hasil QA diminta revisi';
+		if (action === 'flywheel_sent') return 'Dikirim ke Researcher (anonim)';
+		return action;
+	}
+
+	function activityDetailText(act: OrderActivity): string {
+		const d = act.details ?? {};
+		const parts: string[] = [];
+		if (typeof d.from === 'string' && typeof d.to === 'string') {
+			const fromLabel = ORDER_STATUS_META[d.from]?.shortLabel ?? d.from;
+			const toLabel = ORDER_STATUS_META[d.to]?.shortLabel ?? d.to;
+			parts.push(`${fromLabel} → ${toLabel}`);
+		}
+		if (typeof d.old_filename === 'string' && typeof d.new_filename === 'string') {
+			parts.push(`${d.old_filename} → ${d.new_filename}`);
+		} else if (typeof d.filename === 'string') {
+			parts.push(d.filename);
+		}
+		if (typeof d.added_count === 'number') {
+			parts.push(`+${d.added_count} file`);
+		}
+		if (typeof d.archived_revision === 'number') {
+			parts.push(`Arsip Rev #${d.archived_revision}`);
+		}
+		if (typeof d.reason === 'string' && d.reason.trim()) {
+			parts.push(`"${d.reason.trim()}"`);
+		}
+		return parts.join(' · ');
+	}
+
+	function openStateModal(preselect?: OrderStatus) {
+		if (!order) return;
+		if (preselect && preselect !== order.status) {
+			targetStatus = preselect;
+		} else {
+			const fallbackIdx = Math.max(0, pipelineSteps.indexOf(order.status) - 1);
+			targetStatus = pipelineSteps[fallbackIdx] === order.status ? 'drafting' : pipelineSteps[fallbackIdx];
+		}
+		stateReason = '';
+		archiveSnapshot = true;
+		showStateModal = true;
+	}
+
+	function toggleRevisionExpand(revId: string) {
+		expandedRevs = {
+			...expandedRevs,
+			[revId]: !expandedRevs[revId]
+		};
+	}
+
+	function startEditSource() {
+		if (!order) return;
+		editRawNotes = order.raw_notes;
+		editGuidelineText = order.guideline_text;
+		editingSource = true;
+	}
+
+	function handleAddFilesChange(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		addFilesSelected = input.files ? Array.from(input.files) : [];
+	}
+
+	function triggerReplaceFile(fileId: string, fileKind: string) {
+		replacingFileId = fileId;
+		replacingFileKind = fileKind;
+		if (replaceInputEl) {
+			replaceInputEl.value = '';
+			replaceInputEl.accept = acceptForKind(fileKind);
+			replaceInputEl.click();
+		}
+	}
+
+	async function handleReplaceFileChange(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		if (!file || !order || !replacingFileId) return;
+
+		busyAction = `replace-${replacingFileId}`;
+		try {
+			order = await api.replaceOrderFile(order.id, replacingFileId, file, replacingFileKind);
+			toast.success(`File diganti dengan "${file.name}"`);
+			await inbox.refresh();
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal mengganti file klien');
+		} finally {
+			busyAction = null;
+			replacingFileId = null;
+			input.value = '';
+		}
+	}
+
+	async function handleAddFilesSubmit() {
+		if (!order || addFilesSelected.length === 0) {
+			toast.error('Pilih minimal satu file untuk ditambahkan.');
+			return;
+		}
+		busyAction = 'add-files';
+		try {
+			const fd = new FormData();
+			for (const f of addFilesSelected) {
+				fd.append(addFileKind, f);
+			}
+			order = await api.addOrderFiles(order.id, fd);
+			toast.success(`${addFilesSelected.length} file klien ditambahkan.`);
+			addFilesSelected = [];
+			showAddFiles = false;
+			await inbox.refresh();
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal menambahkan file klien');
+		} finally {
+			busyAction = null;
+		}
+	}
+
+	async function handleDeleteClientFile(fileId: string, filename: string) {
+		if (!order) return;
+		busyAction = `del-file-${fileId}`;
+		try {
+			order = await api.deleteOrderFile(order.id, fileId);
+			toast.success(`File "${filename}" dihapus`);
+			confirmDeleteFileId = null;
+			await inbox.refresh();
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal menghapus file klien');
+		} finally {
+			busyAction = null;
+		}
+	}
+
+	async function handleSaveSource() {
+		if (!order) return;
+		busyAction = 'save-source';
+		try {
+			order = await api.updateOrder(order.id, {
+				raw_notes: editRawNotes,
+				guideline_text: editGuidelineText
+			});
+			editingSource = false;
+			toast.success('Source of Truth catatan mentah & panduan diperbarui!');
+			await inbox.refresh();
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal menyimpan catatan mentah');
+		} finally {
+			busyAction = null;
+		}
+	}
+
+	async function handleTransitionState(e: SubmitEvent) {
+		e.preventDefault();
+		if (!order) return;
+		if (targetStatus === order.status) {
+			toast.error('Pilih state tujuan yang berbeda dari state saat ini.');
+			return;
+		}
+		busyAction = 'transition-state';
+		try {
+			const prevLabel = ORDER_STATUS_META[order.status]?.shortLabel ?? order.status;
+			const nextLabel = ORDER_STATUS_META[targetStatus]?.shortLabel ?? targetStatus;
+			order = await api.transitionOrderState(order.id, {
+				target_status: targetStatus,
+				reason: stateReason.trim() || undefined,
+				archive_snapshot: archiveSnapshot
+			});
+			showStateModal = false;
+			toast.success(`State order berubah: ${prevLabel} → ${nextLabel}`);
+			await inbox.refresh();
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal mengubah state order');
+		} finally {
+			busyAction = null;
+		}
 	}
 
 	async function loadOrder() {
@@ -142,6 +395,27 @@
 		}
 	}
 
+	async function handleDownloadRevisionDocx(rev: OrderRevision) {
+		if (!order) return;
+		busyAction = `dl-rev-${rev.id}`;
+		try {
+			const { blob, filename } = await api.downloadOrderRevisionDocxBlob(order.id, rev.id);
+			const url = URL.createObjectURL(blob);
+			const a = document.createElement('a');
+			a.href = url;
+			a.download = filename;
+			document.body.appendChild(a);
+			a.click();
+			document.body.removeChild(a);
+			URL.revokeObjectURL(url);
+			toast.success(`Mengunduh arsip ${filename}`);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal mengunduh .docx revisi');
+		} finally {
+			busyAction = null;
+		}
+	}
+
 	async function handleFlywheel() {
 		if (!order) return;
 		busyAction = 'flywheel';
@@ -201,7 +475,11 @@
 			Kembali ke Tim Workers
 		</a>
 		{#if order}
-			<div class="flex items-center gap-2">
+			<div class="flex flex-wrap items-center gap-2">
+				<button type="button" onclick={() => openStateModal()} class="btn-ghost text-xs py-1.5 px-3">
+					<RotateCcw class="h-3.5 w-3.5" />
+					Ubah / Kembalikan State
+				</button>
 				<a href="/inbox" class="btn-ghost text-xs py-1.5 px-3">
 					<Inbox class="h-3.5 w-3.5" />
 					Pusat Persetujuan
@@ -238,6 +516,15 @@
 						<span class="pill-label" style="background-color: var(--bg-subtle); color: var(--ink-primary);">
 							{ORDER_STATUS_META[order.status]?.label ?? order.status}
 						</span>
+						{#if order.revisions.length > 0}
+							<a
+								href="#revision-log"
+								class="pill-label bg-[#FEF08A]/70 text-[#0F172A] hover:bg-[#FEF08A] transition-colors inline-flex items-center gap-1"
+							>
+								<History class="h-3 w-3" />
+								Log Revisi: {order.revisions.length} versi
+							</a>
+						{/if}
 					</div>
 					<h1 class="text-2xl sm:text-3xl font-extrabold tracking-[-0.02em]" style="color: var(--ink-primary);">
 						{order.client_name}
@@ -264,21 +551,32 @@
 				{/if}
 			</div>
 
-			<!-- 7-Step Visual Pipeline Stepper -->
-			<div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
-				{#each pipelineSteps as step, idx (step)}
-					<div
-						class="rounded-xl border px-2.5 py-2 text-center transition-colors"
-						style={idx === activeIdx
-							? 'background-color: var(--accent); border-color: var(--accent); color: #ffffff;'
-							: idx < activeIdx
-								? 'background-color: var(--accent-soft); border-color: var(--accent-soft-border); color: var(--accent-text);'
-								: 'background-color: var(--bg-elevated); border-color: var(--border-hairline); color: var(--ink-muted);'}
-					>
-						<p class="text-[10px] font-mono opacity-75">0{idx + 1}</p>
-						<p class="text-[11px] font-bold truncate">{ORDER_STATUS_META[step].shortLabel}</p>
-					</div>
-				{/each}
+			<!-- 7-Step Interactive Pipeline Stepper -->
+			<div class="space-y-1.5">
+				<div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2">
+					{#each pipelineSteps as step, idx (step)}
+						<button
+							type="button"
+							disabled={idx === activeIdx}
+							onclick={() => openStateModal(step)}
+							title={idx === activeIdx
+								? `State aktif: ${ORDER_STATUS_META[step].label}`
+								: `Klik untuk pindah/kembalikan ke ${ORDER_STATUS_META[step].label}`}
+							class="rounded-xl border px-2.5 py-2 text-center transition-all {idx === activeIdx ? 'cursor-default' : 'cursor-pointer hover:border-[#2563EB]'}"
+							style={idx === activeIdx
+								? 'background-color: var(--accent); border-color: var(--accent); color: #ffffff;'
+								: idx < activeIdx
+									? 'background-color: var(--accent-soft); border-color: var(--accent-soft-border); color: var(--accent-text);'
+									: 'background-color: var(--bg-elevated); border-color: var(--border-hairline); color: var(--ink-muted);'}
+						>
+							<p class="text-[10px] font-mono opacity-75">0{idx + 1}</p>
+							<p class="text-[11px] font-bold truncate">{ORDER_STATUS_META[step].shortLabel}</p>
+						</button>
+					{/each}
+				</div>
+				<p class="text-[11px]" style="color: var(--ink-muted);">
+					Tip Eksekutif: klik tahap mana pun di atas untuk memundurkan atau memindahkan state order (versi sebelumnya otomatis diarsipkan ke Log Revisi).
+				</p>
 			</div>
 
 			<!-- Pending Approvals Banner -->
@@ -481,9 +779,14 @@
 				<section class="paper-card p-5 sm:p-6 space-y-4">
 					<div class="flex flex-wrap items-center justify-between gap-3">
 						<div>
-							<p class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--accent-text);">
-								Tahap 2 · Workers (Penyusun &amp; .docx Builder)
-							</p>
+							<div class="flex flex-wrap items-center gap-2">
+								<p class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--accent-text);">
+									Tahap 2 · Workers (Penyusun &amp; .docx Builder)
+								</p>
+								<span class="rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 text-[9.5px] font-extrabold uppercase tracking-[0.06em]">
+									Source of Truth · Terbaru
+								</span>
+							</div>
 							<h2 class="text-lg font-extrabold" style="color: var(--ink-primary);">
 								Outline &amp; Programmatic .docx Builder
 							</h2>
@@ -630,9 +933,14 @@
 				<section class="paper-card p-5 sm:p-6 space-y-4">
 					<div class="flex flex-wrap items-center justify-between gap-3">
 						<div>
-							<p class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--accent-text);">
-								Tahap 3 · Workers (QA &amp; Proofreader)
-							</p>
+							<div class="flex flex-wrap items-center gap-2">
+								<p class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--accent-text);">
+									Tahap 3 · Workers (QA &amp; Proofreader)
+								</p>
+								<span class="rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 text-[9.5px] font-extrabold uppercase tracking-[0.06em]">
+									Source of Truth · Terbaru
+								</span>
+							</div>
 							<h2 class="text-lg font-extrabold" style="color: var(--ink-primary);">
 								QA Reviewer &amp; Checklist Manager
 							</h2>
@@ -812,6 +1120,172 @@
 					{/if}
 				</section>
 
+				<!-- REVISION LOG: Immutable Archives Across Multiple Preview Cycles -->
+				<section id="revision-log" class="paper-card p-5 sm:p-6 space-y-4 scroll-mt-6">
+					<div class="flex flex-wrap items-start justify-between gap-3">
+						<div>
+							<p class="text-[11px] font-bold uppercase tracking-[0.08em] inline-flex items-center gap-1.5" style="color: var(--accent-text);">
+								<History class="h-3.5 w-3.5" />
+								Arsip Log · Multi-Preview Klien
+							</p>
+							<h2 class="text-lg font-extrabold" style="color: var(--ink-primary);">
+								Log Revisi &amp; Riwayat Preview Klien ({order.revisions.length})
+							</h2>
+							<p class="text-xs mt-1" style="color: var(--ink-muted);">
+								Catatan mentah, file <code>.docx</code>, preview halaman, dan hasil QA dari putaran sebelumnya disimpan di sini sebagai log. Panel atas dan sidebar kanan selalu memakai <strong>Source of Truth terbaru</strong>.
+							</p>
+						</div>
+					</div>
+
+					{#if order.revisions.length === 0}
+						<div class="rounded-xl border p-5 text-center text-xs" style="border-color: var(--border-hairline); background-color: var(--bg-elevated); color: var(--ink-muted);">
+							Belum ada arsip revisi. Log otomatis tercatat setiap kali QA selesai, file <code>.docx</code> diganti, catatan diperbarui setelah build, atau state dikembalikan.
+						</div>
+					{:else}
+						<div class="space-y-3">
+							{#each order.revisions as rev (rev.id)}
+								<article class="rounded-xl border overflow-hidden" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+									<div class="p-3.5 flex flex-wrap items-center justify-between gap-2.5">
+										<div class="flex flex-wrap items-center gap-2 min-w-0">
+											<span class="font-mono text-xs font-extrabold px-2 py-0.5 rounded-md bg-[#0F172A] text-[#FEF08A]">
+												Rev #{rev.revision_number}
+											</span>
+											<span class="text-xs font-extrabold" style="color: var(--ink-primary);">
+												{revisionTriggerLabel(rev.trigger_event)}
+											</span>
+											<span class="rounded-full px-2 py-0.5 text-[10px] font-bold" style="background-color: var(--bg-subtle); color: var(--ink-secondary);">
+												{ORDER_STATUS_META[rev.status_at_snapshot]?.shortLabel ?? rev.status_at_snapshot}
+											</span>
+											{#if rev.qa_report}
+												<span class="rounded-full px-2 py-0.5 text-[10px] font-extrabold tabular-nums bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+													QA {rev.qa_report.score}/100
+												</span>
+											{/if}
+											<span class="text-[11px]" style="color: var(--ink-muted);">
+												· {formatShortDate(rev.created_at)}
+											</span>
+										</div>
+
+										<div class="flex items-center gap-1.5 shrink-0">
+											{#if rev.generated_docx_filename}
+												<button
+													type="button"
+													disabled={busyAction === `dl-rev-${rev.id}`}
+													onclick={() => handleDownloadRevisionDocx(rev)}
+													class="btn-ghost text-[11px] py-1 px-2.5"
+												>
+													<Download class="h-3 w-3" />
+													{busyAction === `dl-rev-${rev.id}` ? 'Unduh...' : `Unduh v${rev.revision_number}`}
+												</button>
+											{/if}
+											<button
+												type="button"
+												onclick={() => toggleRevisionExpand(rev.id)}
+												class="btn-ghost text-[11px] py-1 px-2.5"
+											>
+												{#if expandedRevs[rev.id]}
+													<ChevronUp class="h-3.5 w-3.5" />
+													Tutup
+												{:else}
+													<ChevronDown class="h-3.5 w-3.5" />
+													Detail
+												{/if}
+											</button>
+										</div>
+									</div>
+
+									{#if expandedRevs[rev.id]}
+										<div class="border-t p-4 space-y-3 text-xs" style="border-color: var(--border-hairline); background-color: var(--bg-surface);">
+											<div class="flex flex-wrap items-center justify-between gap-2 text-[11px]" style="color: var(--ink-muted);">
+												<span>Dicatat oleh: <strong style="color: var(--ink-secondary);">{rev.created_by}</strong></span>
+												{#if rev.note}
+													<span class="italic" style="color: var(--ink-secondary);">"{rev.note}"</span>
+												{/if}
+											</div>
+
+											<!-- Archived raw notes -->
+											<div class="rounded-lg border p-3 space-y-1.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+												<div class="flex flex-wrap items-center justify-between gap-2">
+													<p class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+														Snapshot Catatan Mentah
+													</p>
+													<span class="rounded px-1.5 py-0.5 text-[9.5px] font-bold bg-[#FEF08A] text-[#0F172A]">
+														Arsip Log · Bukan Source of Truth
+													</span>
+												</div>
+												<p class="whitespace-pre-wrap leading-relaxed max-h-40 overflow-y-auto" style="color: var(--ink-secondary);">
+													{rev.raw_notes_snapshot || '(Catatan mentah kosong pada revisi ini)'}
+												</p>
+											</div>
+
+											{#if rev.guideline_text_snapshot}
+												<div class="rounded-lg border p-3 space-y-1" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+													<p class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+														Snapshot Panduan Format
+													</p>
+													<p class="whitespace-pre-wrap leading-relaxed max-h-28 overflow-y-auto" style="color: var(--ink-secondary);">
+														{rev.guideline_text_snapshot}
+													</p>
+												</div>
+											{/if}
+
+											{#if rev.client_files.length > 0}
+												<div class="space-y-1.5">
+													<p class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+														Lampiran Klien Saat Revisi ({rev.client_files.length})
+													</p>
+													<div class="flex flex-wrap gap-1.5">
+														{#each rev.client_files as cf (`${rev.id}-${cf.id}`)}
+															<span class="rounded-lg border px-2 py-1 text-[11px] inline-flex items-center gap-1.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated); color: var(--ink-primary);">
+																<span class="font-mono text-[9.5px] uppercase" style="color: var(--accent-text);">{cf.file_kind}</span>
+																<span class="font-semibold">{cf.filename}</span>
+															</span>
+														{/each}
+													</div>
+												</div>
+											{/if}
+
+											{#if rev.qa_preview_files.length > 0}
+												<div class="space-y-1.5">
+													<p class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+														Preview Halaman QA Arsip ({rev.qa_preview_files.length} hal)
+													</p>
+													<div class="sidebar-scroll flex gap-2.5 overflow-x-auto pb-1.5">
+														{#each rev.qa_preview_files as pf, idx (`${rev.id}-pv-${idx}`)}
+															<a
+																href={pf.url}
+																target="_blank"
+																rel="noopener noreferrer"
+																class="shrink-0 rounded-lg border overflow-hidden hover:border-[#2563EB] transition-colors bg-white"
+																style="border-color: var(--border-hairline);"
+																title={`Buka arsip ${pf.filename}`}
+															>
+																<img src={pf.url} alt={`Arsip Rev #${rev.revision_number} hal ${idx + 1}`} class="h-28 w-auto object-contain block" loading="lazy" />
+																<span class="block text-center text-[9.5px] font-bold py-0.5" style="color: var(--ink-secondary); background-color: var(--bg-subtle);">
+																	Hal {idx + 1}
+																</span>
+															</a>
+														{/each}
+													</div>
+												</div>
+											{/if}
+
+											{#if rev.qa_report}
+												<div class="rounded-lg border p-3 space-y-1" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+													<p class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+														Ringkasan QA Rev #{rev.revision_number}
+													</p>
+													<p style="color: var(--ink-primary);">{rev.qa_report.summary}</p>
+												</div>
+											{/if}
+										</div>
+									{/if}
+								</article>
+							{/each}
+						</div>
+					{/if}
+				</section>
+
 				<!-- PANEL 4: Completion & Handoff to Researcher -->
 				<section class="paper-card p-5 sm:p-6 space-y-4">
 					<div>
@@ -870,53 +1344,256 @@
 				</section>
 			</div>
 
-			<!-- Right Sidebar: Raw Inputs, Files, Activity Timeline -->
+			<!-- Right Sidebar: Executive Client File Manager, Editable Source of Truth, Enriched Activity Timeline -->
 			<aside class="lg:col-span-4 space-y-5">
+				<!-- Hidden file input used by Ganti button on client file rows -->
+				<input
+					type="file"
+					class="hidden"
+					bind:this={replaceInputEl}
+					onchange={handleReplaceFileChange}
+				/>
+
+				<!-- 1. File Klien · Source of Truth -->
 				<div class="paper-card p-5 space-y-3">
-					<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
-						File Klien ({clientFiles.length})
-					</h3>
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<div class="flex flex-wrap items-center gap-1.5">
+							<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
+								File Klien ({clientFiles.length})
+							</h3>
+							<span class="rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.05em]">
+								Source of Truth
+							</span>
+						</div>
+						<button
+							type="button"
+							onclick={() => (showAddFiles = !showAddFiles)}
+							class="btn-ghost text-[11px] py-1 px-2"
+						>
+							{#if showAddFiles}
+								<X class="h-3 w-3" />
+								Tutup
+							{:else}
+								<Plus class="h-3 w-3" />
+								Tambah
+							{/if}
+						</button>
+					</div>
+
+					{#if showAddFiles}
+						<div class="rounded-xl border p-3 space-y-2.5 text-xs" style="border-color: var(--accent-soft-border); background-color: var(--accent-soft);">
+							<label class="block space-y-1">
+								<span class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--accent-text);">Jenis Lampiran</span>
+								<select class="archival-input py-1.5 text-xs w-full" bind:value={addFileKind}>
+									<option value="photo">Foto Kegiatan (png/jpg/webp)</option>
+									<option value="raw_docx">Dokumen Mentah (docx/txt/md)</option>
+									<option value="guideline">Panduan Format (pdf/docx/img/txt)</option>
+								</select>
+							</label>
+							<label class="block space-y-1">
+								<span class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--accent-text);">Pilih File (bisa lebih dari 1)</span>
+								<input
+									type="file"
+									multiple
+									accept={acceptForKind(addFileKind)}
+									onchange={handleAddFilesChange}
+									class="block w-full text-[11px] file:mr-2 file:rounded-lg file:border-0 file:bg-[#2563EB] file:px-2.5 file:py-1 file:text-[11px] file:font-bold file:text-white cursor-pointer"
+									style="color: var(--ink-secondary);"
+								/>
+							</label>
+							{#if addFilesSelected.length > 0}
+								<p class="text-[11px] font-semibold" style="color: var(--ink-primary);">
+									{addFilesSelected.length} file siap diunggah
+								</p>
+							{/if}
+							<div class="flex justify-end gap-1.5">
+								<button type="button" onclick={() => { showAddFiles = false; addFilesSelected = []; }} class="btn-ghost text-[11px] py-1 px-2.5">
+									Batal
+								</button>
+								<button
+									type="button"
+									disabled={busyAction === 'add-files' || addFilesSelected.length === 0}
+									onclick={handleAddFilesSubmit}
+									class="btn-cobalt text-[11px] py-1 px-3"
+								>
+									<Upload class="h-3 w-3" />
+									{busyAction === 'add-files' ? 'Mengunggah...' : 'Upload'}
+								</button>
+							</div>
+						</div>
+					{/if}
+
 					{#if clientFiles.length === 0}
-						<p class="text-xs" style="color: var(--ink-muted);">Tidak ada lampiran file.</p>
+						<p class="text-xs" style="color: var(--ink-muted);">Tidak ada lampiran file. Klik <strong>+ Tambah</strong> jika ada bahan klien yang menyusul.</p>
 					{:else}
 						<div class="space-y-2">
 							{#each clientFiles as f (f.id)}
-								<a
-									href={f.url}
-									target="_blank"
-									rel="noopener noreferrer"
-									class="block rounded-xl border p-2.5 hover:border-[#2563EB] transition-colors text-xs"
-									style="border-color: var(--border-hairline); background-color: var(--bg-elevated);"
-								>
-									<div class="flex items-center justify-between gap-2">
-										<span class="font-bold truncate" style="color: var(--ink-primary);">{f.filename}</span>
-										<span class="uppercase font-mono text-[10px] shrink-0" style="color: var(--accent-text);">{f.file_kind}</span>
+								<div class="rounded-xl border p-2.5 space-y-2 text-xs" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+									<a
+										href={f.url}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="block hover:opacity-80 transition-opacity"
+									>
+										<div class="flex items-center justify-between gap-2">
+											<span class="font-bold truncate" style="color: var(--ink-primary);" title={f.filename}>{f.filename}</span>
+											<span class="uppercase font-mono text-[9.5px] shrink-0 px-1.5 py-0.5 rounded" style="background-color: var(--accent-soft); color: var(--accent-text);">
+												{fileKindLabel(f.file_kind)}
+											</span>
+										</div>
+										<p class="text-[11px] mt-0.5" style="color: var(--ink-muted);">{formatBytes(f.size_bytes)}</p>
+									</a>
+
+									<div class="flex items-center justify-end gap-1.5 pt-1 border-t" style="border-color: var(--border-hairline);">
+										{#if confirmDeleteFileId === f.id}
+											<span class="text-[10.5px] font-bold mr-auto" style="color: var(--danger);">Hapus file?</span>
+											<button type="button" onclick={() => (confirmDeleteFileId = null)} class="btn-ghost text-[10.5px] py-0.5 px-2">
+												Batal
+											</button>
+											<button
+												type="button"
+												disabled={busyAction === `del-file-${f.id}`}
+												onclick={() => handleDeleteClientFile(f.id, f.filename)}
+												class="btn-danger text-[10.5px] py-0.5 px-2"
+											>
+												{busyAction === `del-file-${f.id}` ? 'Hapus...' : 'Ya'}
+											</button>
+										{:else}
+											<button
+												type="button"
+												disabled={busyAction !== null}
+												onclick={() => triggerReplaceFile(f.id, f.file_kind)}
+												class="btn-ghost text-[10.5px] py-0.5 px-2"
+											>
+												<RefreshCw class="h-3 w-3 {busyAction === `replace-${f.id}` ? 'animate-spin' : ''}" />
+												{busyAction === `replace-${f.id}` ? 'Ganti...' : 'Ganti'}
+											</button>
+											<button
+												type="button"
+												disabled={busyAction !== null}
+												onclick={() => (confirmDeleteFileId = f.id)}
+												class="btn-ghost text-[10.5px] py-0.5 px-2"
+												style="color: var(--danger); border-color: var(--danger-border);"
+											>
+												<Trash2 class="h-3 w-3" />
+												Hapus
+											</button>
+										{/if}
 									</div>
-									<p class="text-[11px] mt-0.5" style="color: var(--ink-muted);">{formatBytes(f.size_bytes)}</p>
-								</a>
+								</div>
 							{/each}
 						</div>
 					{/if}
 				</div>
 
+				<!-- 2. Catatan Mentah & Panduan · Editable Source of Truth -->
 				<div class="paper-card p-5 space-y-3">
-					<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
-						Catatan Mentah / Logbook
-					</h3>
-					<p class="text-xs whitespace-pre-wrap leading-relaxed max-h-60 overflow-y-auto" style="color: var(--ink-secondary);">
-						{order.raw_notes || 'Belum ada catatan mentah.'}
-					</p>
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<div class="flex flex-wrap items-center gap-1.5">
+							<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
+								Catatan Mentah &amp; Panduan
+							</h3>
+							<span class="rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.05em]">
+								Source of Truth
+							</span>
+						</div>
+						{#if !editingSource}
+							<button type="button" onclick={startEditSource} class="btn-ghost text-[11px] py-1 px-2">
+								<Pencil class="h-3 w-3" />
+								Edit
+							</button>
+						{/if}
+					</div>
+
+					{#if editingSource}
+						<div class="space-y-3 text-xs">
+							{#if hasGeneratedArtifacts}
+								<div class="rounded-lg border px-2.5 py-2 text-[11px] bg-[#FEF08A]/25 border-[#FDE047] dark:bg-[#FEF08A]/10 dark:border-[#FEF08A]/30" style="color: var(--ink-primary);">
+									Versi catatan &amp; hasil <code>.docx</code>/QA sebelumnya akan otomatis diarsipkan ke <strong>Log Revisi</strong> saat disimpan.
+								</div>
+							{/if}
+
+							<div class="space-y-1">
+								<div class="flex items-center justify-between gap-2">
+									<label for="edit-raw-notes" class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+										Catatan Mentah / Logbook
+									</label>
+									<button
+										type="button"
+										onclick={() => (editRawNotes = '')}
+										class="text-[10.5px] font-bold hover:underline cursor-pointer"
+										style="color: var(--accent-text);"
+									>
+										Kosongkan &amp; Tulis Baru
+									</button>
+								</div>
+								<textarea
+									id="edit-raw-notes"
+									rows="6"
+									class="archival-input w-full text-xs leading-relaxed"
+									bind:value={editRawNotes}
+									placeholder="Tulis catatan mentah atau revisi terbaru klien..."
+								></textarea>
+							</div>
+
+							<div class="space-y-1">
+								<label for="edit-guideline-text" class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+									Teks Panduan Format
+								</label>
+								<textarea
+									id="edit-guideline-text"
+									rows="4"
+									class="archival-input w-full text-xs leading-relaxed"
+									bind:value={editGuidelineText}
+									placeholder="Aturan margin, font, spasi, bab wajib..."
+								></textarea>
+							</div>
+
+							<div class="flex justify-end gap-1.5">
+								<button type="button" onclick={() => (editingSource = false)} class="btn-ghost text-xs py-1.5 px-3">
+									Batal
+								</button>
+								<button
+									type="button"
+									disabled={busyAction === 'save-source'}
+									onclick={handleSaveSource}
+									class="btn-cobalt text-xs py-1.5 px-3"
+								>
+									<Save class="h-3.5 w-3.5" />
+									{busyAction === 'save-source' ? 'Menyimpan...' : 'Simpan'}
+								</button>
+							</div>
+						</div>
+					{:else}
+						<div class="space-y-2.5">
+							<p class="text-xs whitespace-pre-wrap leading-relaxed max-h-56 overflow-y-auto" style="color: var(--ink-secondary);">
+								{order.raw_notes || 'Belum ada catatan mentah.'}
+							</p>
+							{#if order.guideline_text}
+								<div class="pt-2 border-t space-y-1" style="border-color: var(--border-hairline);">
+									<p class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">Panduan Aktif</p>
+									<p class="text-[11px] whitespace-pre-wrap leading-relaxed max-h-32 overflow-y-auto" style="color: var(--ink-muted);">
+										{order.guideline_text}
+									</p>
+								</div>
+							{/if}
+						</div>
+					{/if}
 				</div>
 
+				<!-- 3. Enriched Activity Timeline -->
 				<div class="paper-card p-5 space-y-3">
 					<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
 						Aktivitas ({order.activities.length})
 					</h3>
 					<div class="space-y-2.5 max-h-72 overflow-y-auto pr-1">
 						{#each order.activities as act (act.id)}
-							<div class="text-xs border-l-2 pl-2.5 space-y-0.5" style="border-color: var(--accent-soft-border);">
-								<p class="font-bold" style="color: var(--ink-primary);">{act.action}</p>
-								<p class="text-[11px]" style="color: var(--ink-muted);">
+							<div class="text-xs border-l-2 pl-2.5 space-y-0.5" style="border-color: {act.action === 'status_reverted' ? '#D97706' : 'var(--accent-soft-border)'};">
+								<p class="font-bold" style="color: var(--ink-primary);">{activityActionLabel(act.action)}</p>
+								{#if activityDetailText(act)}
+									<p class="text-[11px]" style="color: var(--ink-secondary);">{activityDetailText(act)}</p>
+								{/if}
+								<p class="text-[10.5px]" style="color: var(--ink-muted);">
 									{act.actor_label} · {formatRelativeTime(act.created_at)}
 								</p>
 							</div>
@@ -928,12 +1605,80 @@
 	{/if}
 </div>
 
+{#if showStateModal && order}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/60 backdrop-blur-xs">
+		<div class="paper-card w-full max-w-lg p-6" role="dialog" aria-modal="true">
+			<form onsubmit={handleTransitionState} class="space-y-4">
+				<div class="flex items-start justify-between gap-3">
+					<div>
+						<h2 class="text-base font-extrabold" style="color: var(--ink-primary);">
+							Ubah / Kembalikan State — {order.order_code}
+						</h2>
+						<p class="text-xs mt-0.5" style="color: var(--ink-muted);">
+							State aktif saat ini: <strong style="color: var(--ink-primary);">{ORDER_STATUS_META[order.status]?.label ?? order.status}</strong>
+						</p>
+					</div>
+					<button type="button" onclick={() => (showStateModal = false)} class="btn-ghost p-1.5" aria-label="Tutup">
+						<X class="h-4 w-4" />
+					</button>
+				</div>
+
+				<label class="block space-y-1.5">
+					<span class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">State Tujuan</span>
+					<select class="archival-input w-full text-sm" bind:value={targetStatus}>
+						{#each pipelineSteps as step, idx (step)}
+							{#if step !== order.status}
+								<option value={step}>
+									0{idx + 1} · {ORDER_STATUS_META[step].label} ({idx < activeIdx ? '← Mundur / Revisi' : '→ Maju'})
+								</option>
+							{/if}
+						{/each}
+					</select>
+				</label>
+
+				<label class="block space-y-1.5">
+					<span class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">Alasan / Catatan Eksekutif (Opsional)</span>
+					<textarea
+						rows="3"
+						class="archival-input w-full text-xs"
+						bind:value={stateReason}
+						placeholder="Mis. Klien baru kirim foto kegiatan tambahan dan revisi bab 3."
+					></textarea>
+				</label>
+
+				<label class="flex items-start gap-2 text-xs cursor-pointer" style="color: var(--ink-secondary);">
+					<input type="checkbox" class="mt-0.5" bind:checked={archiveSnapshot} />
+					<span>Arsipkan versi <code>.docx</code>, QA, dan catatan mentah saat ini ke <strong>Log Revisi</strong> (jika ada dan belum tersimpan).</span>
+				</label>
+
+				{#if isModalRollback}
+					<div class="rounded-xl border p-3 text-xs bg-[#FEF08A]/25 border-[#FDE047] dark:bg-[#FEF08A]/10 dark:border-[#FEF08A]/30" style="color: var(--ink-primary);">
+						<strong>Mundur / Revisi State:</strong> Semua permintaan ACC yang masih <em>pending</em> di Inbox untuk order ini akan otomatis ditutup supaya tim bisa mengirim ulang hasil terbaru.
+					</div>
+				{/if}
+
+				<div class="flex justify-end gap-2 pt-1">
+					<button type="button" onclick={() => (showStateModal = false)} class="btn-ghost">Batal</button>
+					<button type="submit" disabled={busyAction === 'transition-state'} class="btn-cobalt">
+						<RotateCcw class="h-3.5 w-3.5" />
+						{busyAction === 'transition-state'
+							? 'Memproses...'
+							: isModalRollback
+								? 'Kembalikan State'
+								: 'Pindahkan State'}
+					</button>
+				</div>
+			</form>
+		</div>
+	</div>
+{/if}
+
 {#if showDeleteConfirm && order}
 	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/60 backdrop-blur-xs">
 		<div class="paper-card w-full max-w-md p-6 space-y-4" role="dialog" aria-modal="true">
 			<h2 class="text-base font-extrabold" style="color: var(--ink-primary);">Hapus Order {order.order_code}?</h2>
 			<p class="text-sm" style="color: var(--ink-muted);">
-				Seluruh file lampiran dan hasil <code>.docx</code> akan ikut terhapus permanen.
+				Seluruh file lampiran, riwayat revisi, dan hasil <code>.docx</code> akan ikut terhapus permanen.
 			</p>
 			<div class="flex justify-end gap-2">
 				<button type="button" onclick={() => (showDeleteConfirm = false)} class="btn-ghost">Batal</button>

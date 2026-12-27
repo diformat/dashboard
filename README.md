@@ -188,7 +188,7 @@ Buka `http://localhost:5173`, lalu login memakai `ADMIN_USERNAME` (default `admi
 | `JWT_TTL_HOURS` | `168` | Masa berlaku JWT login admin (default 7 hari). |
 | `ADMIN_USERNAME` | `admin` | Username admin awal saat database masih kosong. |
 | `ADMIN_PASSWORD` | *(wajib awal)* | Password admin awal (hanya dipakai saat bootstrap pertama kali). |
-| `CORS_ALLOWED_ORIGINS` | `http://localhost:5173,...` | Origin frontend yang diizinkan (pisahkan koma, tanpa trailing slash). |
+| `CORS_ALLOWED_ORIGINS` | `https://dashboard.diformat.id,https://diformat.id,https://www.diformat.id,...` | Origin frontend yang diizinkan (pisahkan koma, tanpa trailing slash). |
 | `STORAGE_BACKEND` | `local` | Pilih `local` (dev) atau `r2` (production Cloudflare R2). |
 | `LOCAL_STORAGE_DIR` | `./data/uploads` | Folder penyimpanan file lokal (dipakai saat `STORAGE_BACKEND=local`). |
 | `PUBLIC_MEDIA_BASE_URL` | `http://localhost:8080/media` | URL publik prefix file slide (di R2 isi mis. `https://cdn.diformat.id`). |
@@ -349,7 +349,7 @@ curl -X POST "https://api.diformat.id/api/v1/carousels/<CAROUSEL_ID>/failed" \
    - `JWT_SECRET` (gunakan `openssl rand -hex 32`)
    - `ADMIN_PASSWORD` (password kuat)
    - `STORAGE_BACKEND=r2` beserta seluruh `R2_*` dan `PUBLIC_MEDIA_BASE_URL`
-   - `CORS_ALLOWED_ORIGINS=https://dashboard.diformat.id` (domain Cloudflare frontend kamu)
+   - `CORS_ALLOWED_ORIGINS=https://dashboard.diformat.id,https://diformat.id,https://www.diformat.id` (domain Cloudflare frontend kamu)
 
 3. **Unduh binary dengan `deploy.sh`**:
    ```bash

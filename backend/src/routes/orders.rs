@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use axum::{
     extract::{Multipart, Path, Query, State},
@@ -8,8 +8,9 @@ use axum::{
 };
 use chrono::{DateTime, Duration, Utc};
 use rand::{distributions::Alphanumeric, Rng};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use sqlx::{QueryBuilder, Sqlite};
+use sqlx::{QueryBuilder, Sqlite, SqlitePool};
 use uuid::Uuid;
 
 use crate::{
@@ -24,12 +25,13 @@ use crate::{
     media::{sanitize_filename, validate_image_bytes},
     models::{
         ApiScope, DraftChapter, ExtractedGuideline, ListOrdersQuery, OrderActivityDto,
-        OrderDetailDto, OrderDto, OrderFileDto, OrderListResponse, OrderStatsResponse, OrderStatus,
+        OrderDetailDto, OrderDto, OrderFileDto, OrderListResponse, OrderRevisionDto,
+        OrderRevisionFileMeta, OrderRevisionPreviewFile, OrderStatsResponse, OrderStatus,
         OrderStatusCounts, OutlineChapter, PackageType, PermissionGateType, PermissionStatus,
         PublicOrderCreateResponse, PublicOrderReadRequest, PublicOrderStatusQuery,
         PublicOrderStatusResponse, QaReport, QuoteEstimate, ReportType, ResearchIdeaDto,
-        UpdateOrderRequest, UploadOrderDocxResponse, UploadQaPreviewsResponse,
-        WorkerStageSubmitRequest,
+        TransitionOrderStateRequest, UpdateOrderRequest, UploadOrderDocxResponse,
+        UploadQaPreviewsResponse, WorkerStageSubmitRequest,
     },
     routes::{
         permissions::{
@@ -44,7 +46,7 @@ use crate::{
 const MAX_ORDER_FILE_BYTES: usize = 15 * 1024 * 1024;
 const MAX_ORDER_FILES: usize = 15;
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 struct OrderRow {
     id: String,
     order_code: String,
@@ -95,6 +97,286 @@ struct OrderActivityRow {
     action: String,
     details: String,
     created_at: String,
+}
+
+#[derive(sqlx::FromRow)]
+struct OrderRevisionRow {
+    id: String,
+    order_id: String,
+    revision_number: i64,
+    trigger_event: String,
+    status_at_snapshot: String,
+    note: Option<String>,
+    raw_notes_snapshot: String,
+    guideline_text_snapshot: String,
+    raw_docx_extracted_text_snapshot: String,
+    client_files_json: String,
+    draft_sections_json: Option<String>,
+    generated_docx_key: Option<String>,
+    generated_docx_filename: Option<String>,
+    generated_docx_size_bytes: Option<i64>,
+    qa_report_json: Option<String>,
+    qa_preview_files_json: String,
+    created_by: String,
+    created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct StoredRevisionPreview {
+    filename: String,
+    storage_key: String,
+    mime_type: String,
+    size_bytes: i64,
+}
+
+#[derive(sqlx::FromRow)]
+struct LatestRevisionCheckRow {
+    revision_number: i64,
+    generated_docx_key: Option<String>,
+    qa_report_json: Option<String>,
+    raw_notes_snapshot: String,
+    guideline_text_snapshot: String,
+    qa_preview_files_json: String,
+}
+
+fn revision_row_to_dto(row: OrderRevisionRow, state: &AppState) -> OrderRevisionDto {
+    let client_files: Vec<OrderRevisionFileMeta> =
+        serde_json::from_str(&row.client_files_json).unwrap_or_default();
+    let draft_sections: Option<Vec<DraftChapter>> = row
+        .draft_sections_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+    let qa_report: Option<QaReport> = row
+        .qa_report_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+    let stored_previews: Vec<StoredRevisionPreview> =
+        serde_json::from_str(&row.qa_preview_files_json).unwrap_or_default();
+    let qa_preview_files = stored_previews
+        .into_iter()
+        .map(|p| OrderRevisionPreviewFile {
+            url: state.storage.public_url(&p.storage_key),
+            filename: p.filename,
+            storage_key: p.storage_key,
+            mime_type: p.mime_type,
+            size_bytes: p.size_bytes,
+        })
+        .collect();
+    let _ = row.generated_docx_key;
+
+    OrderRevisionDto {
+        id: row.id,
+        order_id: row.order_id,
+        revision_number: row.revision_number,
+        trigger_event: row.trigger_event,
+        status_at_snapshot: OrderStatus::from_db(&row.status_at_snapshot),
+        note: row.note,
+        raw_notes_snapshot: row.raw_notes_snapshot,
+        guideline_text_snapshot: row.guideline_text_snapshot,
+        raw_docx_extracted_text_snapshot: row.raw_docx_extracted_text_snapshot,
+        client_files,
+        draft_sections,
+        generated_docx_filename: row.generated_docx_filename,
+        generated_docx_size_bytes: row.generated_docx_size_bytes,
+        qa_report,
+        qa_preview_files,
+        created_by: row.created_by,
+        created_at: row.created_at,
+    }
+}
+
+async fn recompute_raw_docx_extracted_text(
+    state: &AppState,
+    order_id: &str,
+) -> Result<String, AppError> {
+    let raw_docs: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT storage_key, filename, mime_type FROM order_files \
+         WHERE order_id = ? AND file_kind = 'raw_docx' ORDER BY created_at ASC",
+    )
+    .bind(order_id)
+    .fetch_all(&state.pool)
+    .await?;
+
+    let mut chunks: Vec<String> = Vec::new();
+    for (storage_key, filename, mime_type) in raw_docs {
+        if let Ok(bytes) = state.storage.get_object(&storage_key).await {
+            let txt = extract_text_from_upload(&bytes, &filename, &mime_type);
+            let trimmed = txt.trim();
+            if !trimmed.is_empty() {
+                chunks.push(trimmed.to_string());
+            }
+        }
+    }
+
+    let joined = chunks.join("\n\n");
+    let now = Utc::now().to_rfc3339();
+    sqlx::query("UPDATE orders SET raw_docx_extracted_text = ?, updated_at = ? WHERE id = ?")
+        .bind(&joined)
+        .bind(&now)
+        .bind(order_id)
+        .execute(&state.pool)
+        .await?;
+
+    Ok(joined)
+}
+
+async fn is_docx_key_referenced_in_revisions(
+    pool: &SqlitePool,
+    order_id: &str,
+    key: &str,
+) -> Result<bool, AppError> {
+    let found: Option<(i64,)> = sqlx::query_as(
+        "SELECT 1 FROM order_revisions WHERE order_id = ? AND generated_docx_key = ? LIMIT 1",
+    )
+    .bind(order_id)
+    .bind(key)
+    .fetch_optional(pool)
+    .await?;
+    Ok(found.is_some())
+}
+
+async fn referenced_preview_keys_in_revisions(
+    pool: &SqlitePool,
+    order_id: &str,
+) -> Result<HashSet<String>, AppError> {
+    let rows: Vec<(String,)> =
+        sqlx::query_as("SELECT qa_preview_files_json FROM order_revisions WHERE order_id = ?")
+            .bind(order_id)
+            .fetch_all(pool)
+            .await?;
+
+    let mut keys = HashSet::new();
+    for (json_str,) in rows {
+        let previews: Vec<StoredRevisionPreview> =
+            serde_json::from_str(&json_str).unwrap_or_default();
+        for p in previews {
+            keys.insert(p.storage_key);
+        }
+    }
+    Ok(keys)
+}
+
+async fn archive_order_revision(
+    conn: &mut sqlx::SqliteConnection,
+    row: &OrderRow,
+    trigger_event: &str,
+    note: Option<&str>,
+    created_by: &str,
+    skip_if_artifact_already_archived: bool,
+) -> Result<Option<i64>, AppError> {
+    if skip_if_artifact_already_archived
+        && row.generated_docx_key.is_none()
+        && row.qa_report_json.is_none()
+    {
+        return Ok(None);
+    }
+
+    if skip_if_artifact_already_archived {
+        let already: Option<(i64,)> = sqlx::query_as(
+            "SELECT 1 FROM order_revisions \
+             WHERE order_id = ? AND generated_docx_key IS ? AND qa_report_json IS ? LIMIT 1",
+        )
+        .bind(&row.id)
+        .bind(&row.generated_docx_key)
+        .bind(&row.qa_report_json)
+        .fetch_optional(&mut *conn)
+        .await?;
+        if already.is_some() {
+            return Ok(None);
+        }
+    }
+
+    let files: Vec<OrderFileRow> = sqlx::query_as(
+        "SELECT id, order_id, file_kind, storage_key, filename, mime_type, size_bytes, created_at \
+         FROM order_files WHERE order_id = ? ORDER BY created_at ASC",
+    )
+    .bind(&row.id)
+    .fetch_all(&mut *conn)
+    .await?;
+
+    let mut client_files: Vec<OrderRevisionFileMeta> = Vec::new();
+    let mut qa_previews: Vec<StoredRevisionPreview> = Vec::new();
+    for f in files {
+        if f.file_kind == "qa_preview" {
+            qa_previews.push(StoredRevisionPreview {
+                filename: f.filename,
+                storage_key: f.storage_key,
+                mime_type: f.mime_type,
+                size_bytes: f.size_bytes,
+            });
+        } else {
+            client_files.push(OrderRevisionFileMeta {
+                id: f.id,
+                file_kind: f.file_kind,
+                filename: f.filename,
+                mime_type: f.mime_type,
+                size_bytes: f.size_bytes,
+                created_at: f.created_at,
+            });
+        }
+    }
+
+    let client_files_json =
+        serde_json::to_string(&client_files).unwrap_or_else(|_| "[]".to_string());
+    let qa_preview_files_json =
+        serde_json::to_string(&qa_previews).unwrap_or_else(|_| "[]".to_string());
+
+    let latest: Option<LatestRevisionCheckRow> = sqlx::query_as(
+        "SELECT revision_number, generated_docx_key, qa_report_json, raw_notes_snapshot, \
+         guideline_text_snapshot, qa_preview_files_json \
+         FROM order_revisions WHERE order_id = ? ORDER BY revision_number DESC LIMIT 1",
+    )
+    .bind(&row.id)
+    .fetch_optional(&mut *conn)
+    .await?;
+
+    if !skip_if_artifact_already_archived {
+        if let Some(ref prev) = latest {
+            if prev.generated_docx_key == row.generated_docx_key
+                && prev.qa_report_json == row.qa_report_json
+                && prev.raw_notes_snapshot == row.raw_notes
+                && prev.guideline_text_snapshot == row.guideline_text
+                && prev.qa_preview_files_json == qa_preview_files_json
+            {
+                return Ok(None);
+            }
+        }
+    }
+
+    let next_num = latest.map(|l| l.revision_number + 1).unwrap_or(1);
+    let rev_id = Uuid::now_v7().to_string();
+    let now = Utc::now().to_rfc3339();
+
+    sqlx::query(
+        "INSERT INTO order_revisions \
+         (id, order_id, revision_number, trigger_event, status_at_snapshot, note, \
+          raw_notes_snapshot, guideline_text_snapshot, raw_docx_extracted_text_snapshot, \
+          client_files_json, draft_sections_json, generated_docx_key, generated_docx_filename, \
+          generated_docx_size_bytes, qa_report_json, qa_preview_files_json, created_by, created_at) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&rev_id)
+    .bind(&row.id)
+    .bind(next_num)
+    .bind(trigger_event)
+    .bind(&row.status)
+    .bind(note)
+    .bind(&row.raw_notes)
+    .bind(&row.guideline_text)
+    .bind(&row.raw_docx_extracted_text)
+    .bind(&client_files_json)
+    .bind(&row.draft_sections_json)
+    .bind(&row.generated_docx_key)
+    .bind(&row.generated_docx_filename)
+    .bind(row.generated_docx_size_bytes)
+    .bind(&row.qa_report_json)
+    .bind(&qa_preview_files_json)
+    .bind(created_by)
+    .bind(&now)
+    .execute(&mut *conn)
+    .await?;
+
+    Ok(Some(next_num))
 }
 
 struct PendingOrderFile {
@@ -342,10 +624,26 @@ async fn fetch_order_detail(state: &AppState, id: &str) -> Result<OrderDetailDto
     .await?;
     let pending_permissions = perm_rows.into_iter().map(permission_row_to_dto).collect();
 
+    let rev_rows: Vec<OrderRevisionRow> = sqlx::query_as(
+        "SELECT id, order_id, revision_number, trigger_event, status_at_snapshot, note, \
+         raw_notes_snapshot, guideline_text_snapshot, raw_docx_extracted_text_snapshot, \
+         client_files_json, draft_sections_json, generated_docx_key, generated_docx_filename, \
+         generated_docx_size_bytes, qa_report_json, qa_preview_files_json, created_by, created_at \
+         FROM order_revisions WHERE order_id = ? ORDER BY revision_number DESC",
+    )
+    .bind(id)
+    .fetch_all(&state.pool)
+    .await?;
+    let revisions = rev_rows
+        .into_iter()
+        .map(|r| revision_row_to_dto(r, state))
+        .collect();
+
     Ok(OrderDetailDto {
         order: order_row_to_dto(row, files),
         activities,
         pending_permissions,
+        revisions,
     })
 }
 
@@ -1155,6 +1453,7 @@ pub async fn update_order(
 ) -> Result<Json<OrderDetailDto>, AppError> {
     principal.require_scope(ApiScope::OrdersWrite)?;
     let existing = fetch_order_row(&state, &id).await?;
+    let existing_snapshot = existing.clone();
     let (actor_type, actor_id, actor_label) = principal.actor_tuple();
 
     let client_name = payload.client_name.unwrap_or(existing.client_name);
@@ -1178,6 +1477,8 @@ pub async fn update_order(
         .unwrap_or_else(|| old_status.clone());
     let raw_notes = payload.raw_notes.unwrap_or(existing.raw_notes);
     let guideline_text = payload.guideline_text.unwrap_or(existing.guideline_text);
+    let source_changed = raw_notes != existing_snapshot.raw_notes
+        || guideline_text != existing_snapshot.guideline_text;
     let extracted_guideline_json = payload
         .extracted_guideline
         .map(|g| serde_json::to_string(&g).unwrap_or_else(|_| "{}".to_string()))
@@ -1196,10 +1497,24 @@ pub async fn update_order(
     let completed_at = if new_status == "completed_acc" {
         existing.completed_at.or_else(|| Some(now.clone()))
     } else {
-        existing.completed_at
+        None
     };
 
     let mut tx = state.pool.begin().await?;
+    if source_changed
+        && (existing_snapshot.generated_docx_key.is_some()
+            || existing_snapshot.qa_report_json.is_some())
+    {
+        archive_order_revision(
+            &mut tx,
+            &existing_snapshot,
+            "source_updated",
+            Some("Arsip otomatis sebelum catatan mentah / panduan diperbarui"),
+            &actor_label,
+            true,
+        )
+        .await?;
+    }
     sqlx::query(
         "UPDATE orders SET client_name = ?, client_wa = ?, report_type = ?, package_type = ?, \
          deadline_at = ?, status = ?, raw_notes = ?, guideline_text = ?, \
@@ -1321,6 +1636,23 @@ pub async fn delete_order(
         let _ = state.storage.delete_object(&docx_key).await;
     }
 
+    let rev_rows: Vec<(Option<String>, String)> = sqlx::query_as(
+        "SELECT generated_docx_key, qa_preview_files_json FROM order_revisions WHERE order_id = ?",
+    )
+    .bind(&id)
+    .fetch_all(&state.pool)
+    .await?;
+    for (rev_docx_key, preview_json) in rev_rows {
+        if let Some(key) = rev_docx_key {
+            let _ = state.storage.delete_object(&key).await;
+        }
+        let previews: Vec<StoredRevisionPreview> =
+            serde_json::from_str(&preview_json).unwrap_or_default();
+        for p in previews {
+            let _ = state.storage.delete_object(&p.storage_key).await;
+        }
+    }
+
     sqlx::query("DELETE FROM permission_requests WHERE entity_type = 'order' AND entity_id = ?")
         .bind(&id)
         .execute(&state.pool)
@@ -1353,7 +1685,7 @@ pub async fn add_order_files(
     let row = fetch_order_row(&state, &id).await?;
     let (actor_type, actor_id, actor_label) = principal.actor_tuple();
 
-    let mut raw_docx_append = String::new();
+    let mut raw_docx_changed = false;
     let mut guideline_append = String::new();
     let mut added_count = 0usize;
     let now = Utc::now().to_rfc3339();
@@ -1382,10 +1714,7 @@ pub async fn add_order_files(
         let (mime_type, ext) = validate_order_upload(&filename, &bytes, kind)?;
 
         if kind == "raw_docx" {
-            let txt = extract_text_from_upload(&bytes, &filename, &mime_type);
-            if !txt.is_empty() {
-                raw_docx_append.push_str(&format!("\n\n{txt}"));
-            }
+            raw_docx_changed = true;
         } else if kind == "guideline" {
             let txt = extract_text_from_upload(&bytes, &filename, &mime_type);
             if !txt.is_empty() {
@@ -1417,18 +1746,23 @@ pub async fn add_order_files(
         added_count += 1;
     }
 
-    if !raw_docx_append.is_empty() || !guideline_append.is_empty() {
-        let next_docx = format!("{}{}", row.raw_docx_extracted_text, raw_docx_append);
+    if raw_docx_changed {
+        recompute_raw_docx_extracted_text(&state, &id).await?;
+    }
+    if !guideline_append.is_empty() {
         let next_guide = format!("{}{}", row.guideline_text, guideline_append);
-        sqlx::query(
-            "UPDATE orders SET raw_docx_extracted_text = ?, guideline_text = ?, updated_at = ? WHERE id = ?",
-        )
-        .bind(next_docx.trim())
-        .bind(next_guide.trim())
-        .bind(&now)
-        .bind(&id)
-        .execute(&state.pool)
-        .await?;
+        sqlx::query("UPDATE orders SET guideline_text = ?, updated_at = ? WHERE id = ?")
+            .bind(next_guide.trim())
+            .bind(&now)
+            .bind(&id)
+            .execute(&state.pool)
+            .await?;
+    } else if added_count > 0 && !raw_docx_changed {
+        sqlx::query("UPDATE orders SET updated_at = ? WHERE id = ?")
+            .bind(&now)
+            .bind(&id)
+            .execute(&state.pool)
+            .await?;
     }
 
     record_order_activity(
@@ -1768,14 +2102,8 @@ pub async fn run_build_docx(
         report_type.label(),
         row.order_code.replace('-', "_")
     );
-    let storage_key = format!("orders/{id}/output/{filename}");
+    let storage_key = format!("orders/{id}/output/{}-{filename}", Uuid::now_v7());
     let docx_mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-
-    if let Some(ref old_key) = row.generated_docx_key {
-        if old_key != &storage_key {
-            let _ = state.storage.delete_object(old_key).await;
-        }
-    }
 
     state
         .storage
@@ -1787,6 +2115,17 @@ pub async fn run_build_docx(
     let (actor_type, actor_id, actor_label) = principal.actor_tuple();
 
     let mut tx = state.pool.begin().await?;
+    if row.generated_docx_key.is_some() {
+        archive_order_revision(
+            &mut tx,
+            &row,
+            "docx_replaced",
+            Some("Arsip otomatis sebelum build .docx baru"),
+            &actor_label,
+            true,
+        )
+        .await?;
+    }
     sqlx::query(
         "UPDATE orders SET draft_sections_json = ?, generated_docx_key = ?, \
          generated_docx_filename = ?, generated_docx_size_bytes = ?, updated_at = ? WHERE id = ?",
@@ -1816,6 +2155,14 @@ pub async fn run_build_docx(
     .await?;
 
     tx.commit().await?;
+
+    if let Some(ref old_key) = row.generated_docx_key {
+        if old_key != &storage_key
+            && !is_docx_key_referenced_in_revisions(&state.pool, &id, old_key).await?
+        {
+            let _ = state.storage.delete_object(old_key).await;
+        }
+    }
 
     Ok(Json(fetch_order_detail(&state, &id).await?))
 }
@@ -1912,6 +2259,19 @@ pub async fn run_order_qa(
     .bind(&now)
     .bind(&id)
     .execute(&mut *tx)
+    .await?;
+
+    let mut snapshot_row = row.clone();
+    snapshot_row.qa_report_json = Some(qa_json.clone());
+    snapshot_row.status = "qa_review".to_string();
+    archive_order_revision(
+        &mut tx,
+        &snapshot_row,
+        "qa_completed",
+        Some(&qa.summary),
+        &actor_label,
+        false,
+    )
     .await?;
 
     upsert_pending_permission(
@@ -2176,6 +2536,17 @@ pub async fn upload_order_docx(
 
     let now = Utc::now().to_rfc3339();
     let mut tx = state.pool.begin().await?;
+    if row.generated_docx_key.is_some() {
+        archive_order_revision(
+            &mut tx,
+            &row,
+            "docx_replaced",
+            Some("Arsip otomatis sebelum upload .docx worker baru"),
+            &actor_label,
+            true,
+        )
+        .await?;
+    }
     sqlx::query(
         "UPDATE orders SET generated_docx_key = ?, generated_docx_filename = ?, \
          generated_docx_size_bytes = ?, updated_at = ? WHERE id = ?",
@@ -2205,7 +2576,9 @@ pub async fn upload_order_docx(
     tx.commit().await?;
 
     if let Some(old_key) = row.generated_docx_key {
-        if old_key != storage_key {
+        if old_key != storage_key
+            && !is_docx_key_referenced_in_revisions(&state.pool, &id, &old_key).await?
+        {
             let _ = state.storage.delete_object(&old_key).await;
         }
     }
@@ -2343,8 +2716,11 @@ pub async fn upload_order_qa_previews(
     .await?;
     tx.commit().await?;
 
+    let referenced_previews = referenced_preview_keys_in_revisions(&state.pool, &id).await?;
     for (old_key,) in old_keys {
-        let _ = state.storage.delete_object(&old_key).await;
+        if !referenced_previews.contains(&old_key) {
+            let _ = state.storage.delete_object(&old_key).await;
+        }
     }
 
     Ok(Json(UploadQaPreviewsResponse {
@@ -2641,6 +3017,24 @@ pub async fn submit_worker_stage(
                 .unwrap_or("v1")
                 .to_string();
 
+            let mut snapshot_row = row.clone();
+            if let Some(ref draft_sections) = payload.draft_sections {
+                snapshot_row.draft_sections_json = Some(
+                    serde_json::to_string(draft_sections).unwrap_or_else(|_| "[]".to_string()),
+                );
+            }
+            snapshot_row.qa_report_json = Some(qa_json.clone());
+            snapshot_row.status = "qa_review".to_string();
+            archive_order_revision(
+                &mut tx,
+                &snapshot_row,
+                "worker_qa_submitted",
+                Some(&build_version),
+                &created_by,
+                false,
+            )
+            .await?;
+
             let title = payload
                 .title
                 .as_deref()
@@ -2705,6 +3099,463 @@ pub async fn submit_worker_stage(
 
     tx.commit().await?;
     Ok(Json(fetch_order_detail(&state, &id).await?))
+}
+
+// ============================================================
+// Executive Controls: Client File Edit/Delete, State Rollback & Revision Download
+// ============================================================
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/orders/{id}/files/{file_id}",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    params(
+        ("id" = String, Path, description = "Order ID"),
+        ("file_id" = String, Path, description = "Order file ID")
+    ),
+    responses(
+        (status = 200, description = "Client file replaced", body = OrderDetailDto),
+        (status = 400, description = "Invalid file or cannot replace qa_preview"),
+        (status = 403, description = "Admin only"),
+        (status = 404, description = "Order or file not found")
+    )
+)]
+pub async fn replace_order_file(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path((id, file_id)): Path<(String, String)>,
+    mut multipart: Multipart,
+) -> Result<Json<OrderDetailDto>, AppError> {
+    principal.require_admin()?;
+    let order = fetch_order_row(&state, &id).await?;
+    let existing: OrderFileRow = sqlx::query_as(
+        "SELECT id, order_id, file_kind, storage_key, filename, mime_type, size_bytes, created_at \
+         FROM order_files WHERE id = ? AND order_id = ?",
+    )
+    .bind(&file_id)
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("File klien tidak ditemukan".to_string()))?;
+
+    if existing.file_kind == "qa_preview" {
+        return Err(AppError::BadRequest(
+            "File qa_preview dikelola oleh pipeline QA dan tidak dapat diganti di panel file klien."
+                .to_string(),
+        ));
+    }
+
+    let mut requested_kind: Option<String> = None;
+    let mut uploaded: Option<(String, Vec<u8>)> = None;
+
+    while let Some(field) = multipart
+        .next_field()
+        .await
+        .map_err(|e| AppError::BadRequest(format!("Failed reading multipart field: {e}")))?
+    {
+        let name = field.name().unwrap_or("").to_string();
+        match name.as_str() {
+            "file_kind" => {
+                let v = field.text().await.map_err(bad_mp)?;
+                let trimmed = v.trim().to_lowercase();
+                if !trimmed.is_empty() {
+                    requested_kind = Some(trimmed);
+                }
+            }
+            "file" | "raw_docx" | "guideline" | "guideline_file" | "photo" | "photos" => {
+                let filename = sanitize_filename(field.file_name(), "upload.bin");
+                let bytes = field
+                    .bytes()
+                    .await
+                    .map_err(|e| AppError::BadRequest(format!("Failed reading file bytes: {e}")))?
+                    .to_vec();
+                if !bytes.is_empty() {
+                    uploaded = Some((filename, bytes));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let (new_filename, bytes) = uploaded
+        .ok_or_else(|| AppError::BadRequest("File pengganti wajib diunggah.".to_string()))?;
+
+    let target_kind = requested_kind.unwrap_or_else(|| existing.file_kind.clone());
+    if !matches!(target_kind.as_str(), "raw_docx" | "guideline" | "photo") {
+        return Err(AppError::BadRequest(format!(
+            "file_kind '{target_kind}' tidak valid (gunakan raw_docx, guideline, atau photo)."
+        )));
+    }
+
+    let (mime_type, ext) = validate_order_upload(&new_filename, &bytes, &target_kind)?;
+    let new_storage_key = format!("orders/{id}/{}.{ext}", Uuid::now_v7());
+    state
+        .storage
+        .put_object(&new_storage_key, bytes.clone(), &mime_type)
+        .await?;
+
+    let now = Utc::now().to_rfc3339();
+    let (actor_type, actor_id, actor_label) = principal.actor_tuple();
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query(
+        "UPDATE order_files SET file_kind = ?, storage_key = ?, filename = ?, mime_type = ?, \
+         size_bytes = ?, created_at = ? WHERE id = ? AND order_id = ?",
+    )
+    .bind(&target_kind)
+    .bind(&new_storage_key)
+    .bind(&new_filename)
+    .bind(&mime_type)
+    .bind(bytes.len() as i64)
+    .bind(&now)
+    .bind(&file_id)
+    .bind(&id)
+    .execute(&mut *tx)
+    .await?;
+
+    if target_kind == "guideline" {
+        let extracted = extract_text_from_upload(&bytes, &new_filename, &mime_type);
+        if !extracted.trim().is_empty() {
+            let next_guide = if order.guideline_text.trim().is_empty() {
+                extracted.trim().to_string()
+            } else {
+                format!("{}\n\n{}", order.guideline_text.trim(), extracted.trim())
+            };
+            sqlx::query("UPDATE orders SET guideline_text = ?, updated_at = ? WHERE id = ?")
+                .bind(&next_guide)
+                .bind(&now)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query("UPDATE orders SET updated_at = ? WHERE id = ?")
+                .bind(&now)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+        }
+    } else {
+        sqlx::query("UPDATE orders SET updated_at = ? WHERE id = ?")
+            .bind(&now)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+    }
+
+    record_order_activity(
+        &mut *tx,
+        &id,
+        actor_type,
+        &actor_id,
+        &actor_label,
+        "client_file_replaced",
+        json!({
+            "file_id": file_id,
+            "old_filename": existing.filename,
+            "new_filename": new_filename,
+            "old_kind": existing.file_kind,
+            "file_kind": target_kind
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+
+    if existing.storage_key != new_storage_key {
+        let _ = state.storage.delete_object(&existing.storage_key).await;
+    }
+
+    if existing.file_kind == "raw_docx" || target_kind == "raw_docx" {
+        recompute_raw_docx_extracted_text(&state, &id).await?;
+    }
+
+    Ok(Json(fetch_order_detail(&state, &id).await?))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/api/v1/orders/{id}/files/{file_id}",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    params(
+        ("id" = String, Path, description = "Order ID"),
+        ("file_id" = String, Path, description = "Order file ID")
+    ),
+    responses(
+        (status = 200, description = "Client file deleted", body = OrderDetailDto),
+        (status = 400, description = "Cannot delete qa_preview"),
+        (status = 403, description = "Admin only"),
+        (status = 404, description = "Order or file not found")
+    )
+)]
+pub async fn delete_order_file(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path((id, file_id)): Path<(String, String)>,
+) -> Result<Json<OrderDetailDto>, AppError> {
+    principal.require_admin()?;
+    let _order = fetch_order_row(&state, &id).await?;
+    let existing: OrderFileRow = sqlx::query_as(
+        "SELECT id, order_id, file_kind, storage_key, filename, mime_type, size_bytes, created_at \
+         FROM order_files WHERE id = ? AND order_id = ?",
+    )
+    .bind(&file_id)
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?
+    .ok_or_else(|| AppError::NotFound("File klien tidak ditemukan".to_string()))?;
+
+    if existing.file_kind == "qa_preview" {
+        return Err(AppError::BadRequest(
+            "File qa_preview dikelola oleh pipeline QA dan tidak dapat dihapus dari panel file klien."
+                .to_string(),
+        ));
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let (actor_type, actor_id, actor_label) = principal.actor_tuple();
+
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("DELETE FROM order_files WHERE id = ? AND order_id = ?")
+        .bind(&file_id)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("UPDATE orders SET updated_at = ? WHERE id = ?")
+        .bind(&now)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    record_order_activity(
+        &mut *tx,
+        &id,
+        actor_type,
+        &actor_id,
+        &actor_label,
+        "client_file_deleted",
+        json!({
+            "file_id": file_id,
+            "filename": existing.filename,
+            "file_kind": existing.file_kind
+        }),
+    )
+    .await?;
+    tx.commit().await?;
+
+    let _ = state.storage.delete_object(&existing.storage_key).await;
+
+    if existing.file_kind == "raw_docx" {
+        recompute_raw_docx_extracted_text(&state, &id).await?;
+    }
+
+    Ok(Json(fetch_order_detail(&state, &id).await?))
+}
+
+#[utoipa::path(
+    post,
+    path = "/api/v1/orders/{id}/state",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    params(("id" = String, Path, description = "Order ID")),
+    request_body = TransitionOrderStateRequest,
+    responses(
+        (status = 200, description = "Order state updated / rolled back", body = OrderDetailDto),
+        (status = 400, description = "Target status matches current status"),
+        (status = 403, description = "Admin only"),
+        (status = 404, description = "Order not found")
+    )
+)]
+pub async fn transition_order_state(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path(id): Path<String>,
+    Json(payload): Json<TransitionOrderStateRequest>,
+) -> Result<Json<OrderDetailDto>, AppError> {
+    principal.require_admin()?;
+    let existing = fetch_order_row(&state, &id).await?;
+    let old_status = OrderStatus::from_db(&existing.status);
+    let target_status = payload.target_status;
+
+    if old_status == target_status {
+        return Err(AppError::BadRequest(format!(
+            "Order sudah berada di status '{}'",
+            target_status.as_str()
+        )));
+    }
+
+    let is_rollback = target_status.stage_index() < old_status.stage_index();
+    let reason = payload
+        .reason
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let should_archive = payload.archive_snapshot.unwrap_or(true);
+    let now = Utc::now().to_rfc3339();
+    let (actor_type, actor_id, actor_label) = principal.actor_tuple();
+
+    let completed_at = if target_status == OrderStatus::CompletedAcc {
+        existing.completed_at.clone().or_else(|| Some(now.clone()))
+    } else {
+        None
+    };
+
+    let mut tx = state.pool.begin().await?;
+    let archived_rev = if should_archive
+        && (existing.generated_docx_key.is_some() || existing.qa_report_json.is_some())
+    {
+        archive_order_revision(
+            &mut tx,
+            &existing,
+            if is_rollback {
+                "status_reverted"
+            } else {
+                "status_changed"
+            },
+            reason.as_deref(),
+            &actor_label,
+            true,
+        )
+        .await?
+    } else {
+        None
+    };
+
+    sqlx::query("UPDATE orders SET status = ?, updated_at = ?, completed_at = ? WHERE id = ?")
+        .bind(target_status.as_str())
+        .bind(&now)
+        .bind(&completed_at)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+
+    if is_rollback {
+        let close_note = match reason {
+            Some(ref r) => format!(
+                "Ditutup otomatis karena order dikembalikan ke '{}': {r}",
+                target_status.as_str()
+            ),
+            None => format!(
+                "Ditutup otomatis karena order dikembalikan ke '{}'",
+                target_status.as_str()
+            ),
+        };
+        sqlx::query(
+            "UPDATE permission_requests \
+             SET status = 'rejected', decision_note = ?, decided_by = ?, decided_at = ? \
+             WHERE entity_type = 'order' AND entity_id = ? AND status = 'pending'",
+        )
+        .bind(&close_note)
+        .bind(&actor_label)
+        .bind(&now)
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
+    } else if target_status == OrderStatus::Quoted {
+        auto_resolve_pending_permissions(
+            &mut *tx,
+            "order",
+            &id,
+            PermissionGateType::OrderQuote,
+            PermissionStatus::Approved,
+            &actor_label,
+            reason.as_deref().or(Some("Disetujui via ubah state order")),
+        )
+        .await?;
+    } else if target_status == OrderStatus::Drafting {
+        auto_resolve_pending_permissions(
+            &mut *tx,
+            "order",
+            &id,
+            PermissionGateType::OrderOutline,
+            PermissionStatus::Approved,
+            &actor_label,
+            reason.as_deref().or(Some("Disetujui via ubah state order")),
+        )
+        .await?;
+    } else if target_status == OrderStatus::ReadyToSend {
+        auto_resolve_pending_permissions(
+            &mut *tx,
+            "order",
+            &id,
+            PermissionGateType::OrderQa,
+            PermissionStatus::Approved,
+            &actor_label,
+            reason.as_deref().or(Some("Disetujui via ubah state order")),
+        )
+        .await?;
+    }
+
+    record_order_activity(
+        &mut *tx,
+        &id,
+        actor_type,
+        &actor_id,
+        &actor_label,
+        if is_rollback {
+            "status_reverted"
+        } else {
+            "status_changed"
+        },
+        json!({
+            "from": old_status.as_str(),
+            "to": target_status.as_str(),
+            "reason": reason,
+            "archived_revision": archived_rev
+        }),
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    Ok(Json(fetch_order_detail(&state, &id).await?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/orders/{id}/revisions/{revision_id}/docx",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    params(
+        ("id" = String, Path, description = "Order ID"),
+        ("revision_id" = String, Path, description = "Order revision ID")
+    ),
+    responses(
+        (status = 200, description = "Download archived revision .docx file"),
+        (status = 404, description = "Revision or .docx not found")
+    )
+)]
+pub async fn download_order_revision_docx(
+    State(state): State<AppState>,
+    principal: Principal,
+    Path((id, revision_id)): Path<(String, String)>,
+) -> Result<Response, AppError> {
+    principal.require_scope(ApiScope::OrdersRead)?;
+    let rev: Option<(i64, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT revision_number, generated_docx_key, generated_docx_filename \
+         FROM order_revisions WHERE id = ? AND order_id = ?",
+    )
+    .bind(&revision_id)
+    .bind(&id)
+    .fetch_optional(&state.pool)
+    .await?;
+
+    let (rev_num, docx_key_opt, docx_name_opt) =
+        rev.ok_or_else(|| AppError::NotFound("Revisi order tidak ditemukan".to_string()))?;
+    let key = docx_key_opt
+        .ok_or_else(|| AppError::NotFound("Revisi ini tidak memiliki file .docx".to_string()))?;
+    let base_name = docx_name_opt.unwrap_or_else(|| "laporan.docx".to_string());
+    let filename = format!("v{rev_num}_{}", base_name.replace('"', ""));
+
+    let bytes = state.storage.get_object(&key).await?;
+    let disp = format!("attachment; filename=\"{filename}\"");
+    Ok((
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, DOCX_MIME.to_string()),
+            (header::CONTENT_DISPOSITION, disp),
+        ],
+        bytes,
+    )
+        .into_response())
 }
 
 #[cfg(test)]

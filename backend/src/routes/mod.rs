@@ -261,6 +261,18 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/api/v1/orders/{id}/files", post(orders::add_order_files))
         .route(
+            "/api/v1/orders/{id}/files/{file_id}",
+            put(orders::replace_order_file).delete(orders::delete_order_file),
+        )
+        .route(
+            "/api/v1/orders/{id}/state",
+            post(orders::transition_order_state),
+        )
+        .route(
+            "/api/v1/orders/{id}/revisions/{revision_id}/docx",
+            get(orders::download_order_revision_docx),
+        )
+        .route(
             "/api/v1/orders/{id}/agents/extract-quote",
             post(orders::run_extract_quote),
         )

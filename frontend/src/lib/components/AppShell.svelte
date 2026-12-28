@@ -5,8 +5,10 @@
 	import { api, getDisplayApiBaseUrl } from '#lib/api.ts';
 	import {
 		DIVISION_META,
+		extractOrderNotificationMeta,
 		formatRelativeTime,
 		formatReporterName,
+		formatShortDate,
 		GATE_TYPE_META,
 		getDivisionForGate,
 		permissionEntityHref
@@ -22,11 +24,14 @@
 		BookOpen,
 		Briefcase,
 		Building2,
+		CalendarClock,
 		Camera,
 		CheckCircle2,
 		ChevronRight,
 		Compass,
 		ExternalLink,
+		FileCheck,
+		FileText,
 		Globe,
 		KeyRound,
 		LogOut,
@@ -39,6 +44,7 @@
 		RefreshCw,
 		ShieldCheck,
 		Sun,
+		User,
 		X
 	} from 'lucide-svelte';
 	import type { Snippet } from 'svelte';
@@ -66,12 +72,21 @@
 
 	const isKantorActive = $derived(pathname.startsWith('/kantor'));
 	const isWorkersActive = $derived(pathname.startsWith('/orders'));
+	const isQaActive = $derived(pathname.startsWith('/qa'));
 	const isDesignerActive = $derived(pathname === '/' || pathname.startsWith('/carousels'));
 	const isResearcherActive = $derived(pathname.startsWith('/research'));
 	const isMarketingActive = $derived(pathname.startsWith('/marketing'));
 	const isInstagramActive = $derived(pathname.startsWith('/integrations/instagram'));
 	const isKeysActive = $derived(pathname.startsWith('/keys'));
 	const isInboxActive = $derived(pathname.startsWith('/inbox'));
+
+	const popoverEntries = $derived(
+		inbox.pendingItems.slice(0, 6).map((item) => ({
+			item,
+			division: getDivisionForGate(item.gate_type),
+			orderMeta: extractOrderNotificationMeta(item)
+		}))
+	);
 
 	const breadcrumb = $derived.by(() => {
 		if (isKantorActive) {
@@ -82,6 +97,9 @@
 				group: 'Divisi',
 				current: pathname.startsWith('/orders/') ? 'Workers · Detail Order' : 'Workers'
 			};
+		}
+		if (isQaActive) {
+			return { group: 'Divisi', current: 'QA · Dokumen Jadi' };
 		}
 		if (isResearcherActive) {
 			return { group: 'Divisi', current: 'Researcher' };
@@ -246,11 +264,24 @@
 					class="sidebar-link {isWorkersActive ? 'sidebar-link-active' : ''} {collapsed
 						? 'justify-center px-0'
 						: ''}"
-					title="Workers — Produksi Laporan"
+					title="Workers — Data Mentah & Produksi Laporan"
 				>
 					<Briefcase class="h-3.5 w-3.5 shrink-0" />
 					{#if !collapsed}
 						<span class="truncate">Workers</span>
+					{/if}
+				</a>
+
+				<a
+					href="/qa"
+					class="sidebar-link {isQaActive ? 'sidebar-link-active' : ''} {collapsed
+						? 'justify-center px-0'
+						: ''}"
+					title="QA — Audit Dokumen Jadi (.docx)"
+				>
+					<FileCheck class="h-3.5 w-3.5 shrink-0" />
+					{#if !collapsed}
+						<span class="truncate">QA</span>
 					{/if}
 				</a>
 
@@ -479,6 +510,10 @@
 							<Briefcase class="h-3.5 w-3.5 shrink-0" />
 							<span class="truncate">Workers</span>
 						</a>
+						<a href="/qa" onclick={closeOverlays} class="sidebar-link {isQaActive ? 'sidebar-link-active' : ''}">
+							<FileCheck class="h-3.5 w-3.5 shrink-0" />
+							<span class="truncate">QA</span>
+						</a>
 						<a href="/" onclick={closeOverlays} class="sidebar-link {isDesignerActive ? 'sidebar-link-active' : ''}">
 							<Palette class="h-3.5 w-3.5 shrink-0" />
 							<span class="truncate">Designer</span>
@@ -680,62 +715,109 @@
 				</div>
 
 				<!-- Popover Body -->
-				<div class="max-h-80 overflow-y-auto divide-y" style="border-color: var(--border-hairline);">
-					{#if inbox.pendingItems.length === 0}
+				<div class="max-h-96 overflow-y-auto divide-y" style="border-color: var(--border-hairline);">
+					{#if popoverEntries.length === 0}
 						<div class="p-6 text-center space-y-1.5">
 							<CheckCircle2 class="h-7 w-7 mx-auto text-emerald-500" />
 							<p class="text-xs font-bold" style="color: var(--ink-primary);">
 								Semua laporan tim sudah beres di-ACC.
 							</p>
 							<p class="text-[11px]" style="color: var(--ink-muted);">
-								Notifikasi baru dari Workers, Designer, Researcher, dan Marketing akan muncul di sini.
+								Notifikasi baru dari Workers, QA, Designer, Researcher, dan Marketing akan muncul di sini.
 							</p>
 						</div>
 					{:else}
-						{#each inbox.pendingItems.slice(0, 6) as item (item.id)}
+						{#each popoverEntries as entry (entry.item.id)}
 							<div class="p-3.5 flex items-start gap-2.5" style="border-color: var(--border-hairline);">
-								<DivisionIcon division={getDivisionForGate(item.gate_type)} size="md" badge class="mt-0.5" />
+								<DivisionIcon division={entry.division} size="md" badge class="mt-0.5" />
 								<div class="flex-1 min-w-0 space-y-2">
 									<div class="flex items-center justify-between gap-2">
 										<div class="flex flex-wrap items-center gap-1.5 min-w-0">
 											<span
 												class="text-[10px] font-extrabold truncate"
-												style="color: {DIVISION_META[getDivisionForGate(item.gate_type)].badgeText};"
+												style="color: {DIVISION_META[entry.division].badgeText};"
 											>
-												{DIVISION_META[getDivisionForGate(item.gate_type)].label}
+												{DIVISION_META[entry.division].label}
 											</span>
 											<span class="rounded-full bg-[#FEF08A] text-[#0F172A] px-2 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.06em]">
-												{GATE_TYPE_META[item.gate_type]?.badge ?? item.gate_type}
+												{GATE_TYPE_META[entry.item.gate_type]?.badge ?? entry.item.gate_type}
 											</span>
 										</div>
 										<span class="text-[10.5px] shrink-0" style="color: var(--ink-muted);">
-											{formatRelativeTime(item.created_at)}
+											{formatRelativeTime(entry.item.created_at)}
 										</span>
 									</div>
+
+									{#if entry.orderMeta}
+										<div class="rounded-lg border p-2.5 space-y-1.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+											<div class="flex items-center justify-between gap-2">
+												<p class="text-[12.5px] font-extrabold leading-tight truncate inline-flex items-center gap-1.5 min-w-0" style="color: var(--ink-primary);">
+													<User class="h-3.5 w-3.5 shrink-0" style="color: var(--accent-text);" />
+													<span class="truncate">{entry.orderMeta.clientName}</span>
+												</p>
+												{#if entry.orderMeta.orderCode}
+													<span class="font-mono text-[9.5px] font-extrabold px-1.5 py-0.5 rounded shrink-0" style="background-color: var(--bg-subtle); color: var(--ink-secondary);">
+														{entry.orderMeta.orderCode}
+													</span>
+												{/if}
+											</div>
+
+											<div class="flex flex-col gap-1">
+												<div
+													class="inline-flex items-center gap-1.5 text-[11px] font-extrabold rounded px-1.5 py-0.5 w-fit max-w-full"
+													style={entry.orderMeta.deadlineUrgency === 'overdue'
+														? 'background-color: var(--danger-soft); color: var(--danger);'
+														: entry.orderMeta.deadlineUrgency === 'soon'
+															? 'background-color: rgba(245, 158, 11, 0.18); color: #B45309;'
+															: 'background-color: var(--bg-subtle); color: var(--ink-primary);'}
+												>
+													<CalendarClock class="h-3 w-3 shrink-0" />
+													<span class="truncate">
+														Deadline: {entry.orderMeta.deadlineAt ? formatShortDate(entry.orderMeta.deadlineAt) : '—'}
+													</span>
+												</div>
+
+												<div
+													class="inline-flex items-center gap-1.5 text-[11px] font-extrabold rounded px-1.5 py-0.5 max-w-full"
+													style={entry.orderMeta.hasDocx
+														? 'background-color: rgba(13, 148, 136, 0.14); color: #0F766E;'
+														: 'background-color: var(--accent-soft); color: var(--accent-text);'}
+												>
+													<FileText class="h-3 w-3 shrink-0" />
+													<span class="truncate">{entry.orderMeta.documentLabel}</span>
+												</div>
+											</div>
+										</div>
+									{:else}
+										<div class="space-y-0.5">
+											<p class="text-xs font-extrabold leading-snug" style="color: var(--ink-primary);">
+												{entry.item.title}
+											</p>
+										</div>
+									{/if}
+
 									<div class="space-y-0.5">
 										<div class="flex items-center justify-between gap-2">
-											<p class="text-[10.5px] font-semibold truncate" style="color: var(--accent-text);">
-												Dari: {formatReporterName(item.created_by, item.gate_type)}
+											<p class="text-[10.5px] font-semibold truncate" style="color: var(--ink-muted);">
+												Dari: {formatReporterName(entry.item.created_by, entry.item.gate_type)}
 											</p>
-											{#if item.gate_type === 'order_qa' && Array.isArray(item.payload?.preview_urls) && item.payload.preview_urls.length > 0}
+											{#if entry.item.gate_type === 'order_qa' && Array.isArray(entry.item.payload?.preview_urls) && entry.item.payload.preview_urls.length > 0}
 												<span
 													class="rounded px-1.5 py-0.5 text-[9.5px] font-bold shrink-0 tabular-nums"
 													style="background-color: var(--bg-subtle); color: var(--ink-secondary);"
 												>
-													{item.payload.preview_urls.length} hal preview
+													{entry.item.payload.preview_urls.length} hal preview
 												</span>
 											{/if}
 										</div>
-										<p class="text-xs font-extrabold leading-snug" style="color: var(--ink-primary);">
-											{item.title}
-										</p>
 										<p class="text-[11px] line-clamp-2 leading-relaxed" style="color: var(--ink-secondary);">
-											{item.summary}
+											{entry.item.summary}
 										</p>
 									</div>
+
 									<div class="flex items-center justify-end gap-1.5 pt-0.5">
 										<a
-											href={permissionEntityHref(item.entity_type, item.entity_id)}
+											href={permissionEntityHref(entry.item.entity_type, entry.item.entity_id)}
 											onclick={() => (notifOpen = false)}
 											class="btn-ghost text-[11px] py-1 px-2.5"
 										>
@@ -743,12 +825,12 @@
 										</a>
 										<button
 											type="button"
-											disabled={busyNotifId === item.id}
-											onclick={() => handleQuickApprove(item.id, item.title)}
+											disabled={busyNotifId === entry.item.id}
+											onclick={() => handleQuickApprove(entry.item.id, entry.item.title)}
 											class="btn-cobalt text-[11px] py-1 px-2.5"
 										>
 											<CheckCircle2 class="h-3 w-3" />
-											{busyNotifId === item.id ? 'ACC...' : 'ACC'}
+											{busyNotifId === entry.item.id ? 'ACC...' : 'ACC'}
 										</button>
 									</div>
 								</div>

@@ -1262,6 +1262,8 @@ pub struct SubscribeWebhooksRequest {
 #[derive(Debug, Clone, Default, Deserialize, ToSchema)]
 pub struct PublishCarouselNowRequest {
     pub check_quota: Option<bool>,
+    #[serde(default)]
+    pub async_mode: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -1494,4 +1496,52 @@ pub struct MarketingOverviewResponse {
     pub total_reports: i64,
     pub unacknowledged_count: i64,
     pub latest_report: Option<MarketingWeeklyReportDto>,
+}
+
+// ============================================================
+// Workplace Note Board (shared across Executive & all divisions)
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct WorkplaceNoteDto {
+    pub id: String,
+    pub content: String,
+    pub author_role: String,
+    pub author_label: String,
+    pub color: String,
+    pub pinned: bool,
+    pub created_by_type: String,
+    pub created_by_id: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct WorkplaceNoteListResponse {
+    pub items: Vec<WorkplaceNoteDto>,
+    pub total: i64,
+    pub max_board_slots: i64,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, IntoParams)]
+pub struct ListWorkplaceNotesQuery {
+    pub limit: Option<i64>,
+    pub include_unpinned: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct CreateWorkplaceNoteRequest {
+    pub content: String,
+    pub author_role: Option<String>,
+    pub author_label: Option<String>,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct UpdateWorkplaceNoteRequest {
+    pub content: Option<String>,
+    pub author_role: Option<String>,
+    pub author_label: Option<String>,
+    pub color: Option<String>,
+    pub pinned: Option<bool>,
 }

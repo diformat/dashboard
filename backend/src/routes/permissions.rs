@@ -1,3 +1,5 @@
+use std::collections::{HashMap, HashSet};
+
 use axum::{
     extract::{Path, Query, State},
     Json,
@@ -213,13 +215,77 @@ pub async fn list_permissions(
 
     let rows: Vec<PermissionRow> = qb.build_query_as().fetch_all(&state.pool).await?;
     let total = rows.len() as i64;
-    let items = rows.into_iter().map(permission_row_to_dto).collect();
+
+    let order_ids: Vec<String> = rows
+        .iter()
+        .filter(|r| r.entity_type == "order")
+        .map(|r| r.entity_id.clone())
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+
+    let mut order_meta_map: HashMap<String, OrderNotificationMetaRow> = HashMap::new();
+    if !order_ids.is_empty() {
+        let mut oqb: QueryBuilder<Sqlite> = QueryBuilder::new(
+            "SELECT id, order_code, client_name, deadline_at, report_type, package_type, status, generated_docx_filename \
+             FROM orders WHERE id IN (",
+        );
+        let mut separated = oqb.separated(", ");
+        for oid in &order_ids {
+            separated.push_bind(oid);
+        }
+        separated.push_unseparated(")");
+        let meta_rows: Vec<OrderNotificationMetaRow> =
+            oqb.build_query_as().fetch_all(&state.pool).await?;
+        for meta in meta_rows {
+            order_meta_map.insert(meta.id.clone(), meta);
+        }
+    }
+
+    let items = rows
+        .into_iter()
+        .map(|row| {
+            let mut dto = permission_row_to_dto(row);
+            if dto.entity_type == "order" {
+                if let Some(meta) = order_meta_map.get(&dto.entity_id) {
+                    if !dto.payload.is_object() {
+                        dto.payload = json!({});
+                    }
+                    if let Some(obj) = dto.payload.as_object_mut() {
+                        obj.insert("order_code".to_string(), json!(meta.order_code));
+                        obj.insert("client_name".to_string(), json!(meta.client_name));
+                        obj.insert("deadline_at".to_string(), json!(meta.deadline_at));
+                        obj.insert("report_type".to_string(), json!(meta.report_type));
+                        obj.insert("package_type".to_string(), json!(meta.package_type));
+                        obj.insert("order_status".to_string(), json!(meta.status));
+                        obj.insert(
+                            "generated_docx_filename".to_string(),
+                            json!(meta.generated_docx_filename),
+                        );
+                    }
+                }
+            }
+            dto
+        })
+        .collect();
 
     Ok(Json(PermissionListResponse {
         items,
         pending_count,
         total,
     }))
+}
+
+#[derive(sqlx::FromRow)]
+struct OrderNotificationMetaRow {
+    id: String,
+    order_code: String,
+    client_name: String,
+    deadline_at: String,
+    report_type: String,
+    package_type: String,
+    status: String,
+    generated_docx_filename: Option<String>,
 }
 
 #[utoipa::path(

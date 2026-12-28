@@ -94,6 +94,9 @@
 	);
 	const clientFiles = $derived((order?.files ?? []).filter((f) => f.file_kind !== 'qa_preview'));
 	const qaPreviewFiles = $derived((order?.files ?? []).filter((f) => f.file_kind === 'qa_preview'));
+	const orderRevisions = $derived(order?.revisions ?? []);
+	const pendingPermissions = $derived(order?.pending_permissions ?? []);
+	const orderActivities = $derived(order?.activities ?? []);
 	const hasGeneratedArtifacts = $derived(
 		order !== null && (Boolean(order.generated_docx_filename) || order.qa_report !== null)
 	);
@@ -516,13 +519,13 @@
 						<span class="pill-label" style="background-color: var(--bg-subtle); color: var(--ink-primary);">
 							{ORDER_STATUS_META[order.status]?.label ?? order.status}
 						</span>
-						{#if order.revisions.length > 0}
+						{#if orderRevisions.length > 0}
 							<a
 								href="#revision-log"
 								class="pill-label bg-[#FEF08A]/70 text-[#0F172A] hover:bg-[#FEF08A] transition-colors inline-flex items-center gap-1"
 							>
 								<History class="h-3 w-3" />
-								Log Revisi: {order.revisions.length} versi
+								Log Revisi: {orderRevisions.length} versi
 							</a>
 						{/if}
 					</div>
@@ -580,9 +583,9 @@
 			</div>
 
 			<!-- Pending Approvals Banner -->
-			{#if order.pending_permissions.length > 0}
+			{#if pendingPermissions.length > 0}
 				<div class="rounded-2xl border p-4 space-y-3 bg-[#FEF08A]/25 border-[#FDE047] dark:bg-[#FEF08A]/10 dark:border-[#FEF08A]/35">
-					{#each order.pending_permissions as perm (perm.id)}
+					{#each pendingPermissions as perm (perm.id)}
 						<div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
 							<div class="space-y-0.5">
 								<div class="flex flex-wrap items-center gap-2">
@@ -1129,7 +1132,7 @@
 								Arsip Log · Multi-Preview Klien
 							</p>
 							<h2 class="text-lg font-extrabold" style="color: var(--ink-primary);">
-								Log Revisi &amp; Riwayat Preview Klien ({order.revisions.length})
+								Log Revisi &amp; Riwayat Preview Klien ({orderRevisions.length})
 							</h2>
 							<p class="text-xs mt-1" style="color: var(--ink-muted);">
 								Catatan mentah, file <code>.docx</code>, preview halaman, dan hasil QA dari putaran sebelumnya disimpan di sini sebagai log. Panel atas dan sidebar kanan selalu memakai <strong>Source of Truth terbaru</strong>.
@@ -1137,13 +1140,13 @@
 						</div>
 					</div>
 
-					{#if order.revisions.length === 0}
+					{#if orderRevisions.length === 0}
 						<div class="rounded-xl border p-5 text-center text-xs" style="border-color: var(--border-hairline); background-color: var(--bg-elevated); color: var(--ink-muted);">
 							Belum ada arsip revisi. Log otomatis tercatat setiap kali QA selesai, file <code>.docx</code> diganti, catatan diperbarui setelah build, atau state dikembalikan.
 						</div>
 					{:else}
 						<div class="space-y-3">
-							{#each order.revisions as rev (rev.id)}
+							{#each orderRevisions as rev (rev.id)}
 								<article class="rounded-xl border overflow-hidden" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
 									<div class="p-3.5 flex flex-wrap items-center justify-between gap-2.5">
 										<div class="flex flex-wrap items-center gap-2 min-w-0">
@@ -1229,13 +1232,13 @@
 												</div>
 											{/if}
 
-											{#if rev.client_files.length > 0}
+											{#if (rev.client_files ?? []).length > 0}
 												<div class="space-y-1.5">
 													<p class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
-														Lampiran Klien Saat Revisi ({rev.client_files.length})
+														Lampiran Klien Saat Revisi ({(rev.client_files ?? []).length})
 													</p>
 													<div class="flex flex-wrap gap-1.5">
-														{#each rev.client_files as cf (`${rev.id}-${cf.id}`)}
+														{#each rev.client_files ?? [] as cf (`${rev.id}-${cf.id}`)}
 															<span class="rounded-lg border px-2 py-1 text-[11px] inline-flex items-center gap-1.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated); color: var(--ink-primary);">
 																<span class="font-mono text-[9.5px] uppercase" style="color: var(--accent-text);">{cf.file_kind}</span>
 																<span class="font-semibold">{cf.filename}</span>
@@ -1245,13 +1248,13 @@
 												</div>
 											{/if}
 
-											{#if rev.qa_preview_files.length > 0}
+											{#if (rev.qa_preview_files ?? []).length > 0}
 												<div class="space-y-1.5">
 													<p class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
-														Preview Halaman QA Arsip ({rev.qa_preview_files.length} hal)
+														Preview Halaman QA Arsip ({(rev.qa_preview_files ?? []).length} hal)
 													</p>
 													<div class="sidebar-scroll flex gap-2.5 overflow-x-auto pb-1.5">
-														{#each rev.qa_preview_files as pf, idx (`${rev.id}-pv-${idx}`)}
+														{#each rev.qa_preview_files ?? [] as pf, idx (`${rev.id}-pv-${idx}`)}
 															<a
 																href={pf.url}
 																target="_blank"
@@ -1584,10 +1587,10 @@
 				<!-- 3. Enriched Activity Timeline -->
 				<div class="paper-card p-5 space-y-3">
 					<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
-						Aktivitas ({order.activities.length})
+						Aktivitas ({orderActivities.length})
 					</h3>
 					<div class="space-y-2.5 max-h-72 overflow-y-auto pr-1">
-						{#each order.activities as act (act.id)}
+						{#each orderActivities as act (act.id)}
 							<div class="text-xs border-l-2 pl-2.5 space-y-0.5" style="border-color: {act.action === 'status_reverted' ? '#D97706' : 'var(--accent-soft-border)'};">
 								<p class="font-bold" style="color: var(--ink-primary);">{activityActionLabel(act.action)}</p>
 								{#if activityDetailText(act)}

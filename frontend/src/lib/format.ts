@@ -146,11 +146,11 @@ export const ORDER_STATUS_META: Record<
 
 export const GATE_TYPE_META: Record<
 	string,
-	{ label: string; badge: string; team: 'Workers' | 'Researcher' | 'Designer' | 'Marketing' }
+	{ label: string; badge: string; team: 'Workers' | 'QA' | 'Researcher' | 'Designer' | 'Marketing' }
 > = {
 	order_quote: { label: 'Estimasi & Panduan', badge: 'WORKERS · QUOTE', team: 'Workers' },
 	order_outline: { label: 'Izin Outline (.docx)', badge: 'WORKERS · OUTLINE', team: 'Workers' },
-	order_qa: { label: 'Laporan Audit QA', badge: 'WORKERS · QA', team: 'Workers' },
+	order_qa: { label: 'Audit Dokumen Jadi', badge: 'QA · DOKUMEN', team: 'QA' },
 	research_idea: { label: 'Setoran Ide Riset', badge: 'RESEARCHER', team: 'Researcher' },
 	carousel_publish: { label: 'Setoran Carousel IG', badge: 'DESIGNER', team: 'Designer' },
 	marketing_weekly_report: {
@@ -170,7 +170,7 @@ export function formatReporterName(createdBy: string, gateType?: string): string
 		return 'Workers · Penyusun';
 	}
 	if (lower === 'agent:qa' || (gateType === 'order_qa' && lower.startsWith('agent:'))) {
-		return 'Workers · QA Reviewer';
+		return 'QA · Reviewer Dokumen';
 	}
 	if (
 		lower === 'agent:marketing-weekly' ||
@@ -212,7 +212,7 @@ export function toWaLink(rawPhone: string, message?: string): string {
 	return message ? `${base}?text=${encodeURIComponent(message)}` : base;
 }
 
-export type DivisionId = 'workers' | 'designer' | 'researcher' | 'marketing';
+export type DivisionId = 'workers' | 'qa' | 'designer' | 'researcher' | 'marketing';
 
 export interface DivisionMeta {
 	id: DivisionId;
@@ -231,10 +231,20 @@ export const DIVISION_META: Record<DivisionId, DivisionMeta> = {
 		name: 'Workers',
 		label: 'Divisi Workers',
 		href: '/orders',
-		roleDesc: 'Produksi laporan, quote panduan, & build .docx',
+		roleDesc: 'Data mentah klien, quote panduan, outline & produksi .docx',
 		badgeBg: 'rgba(37, 99, 235, 0.12)',
 		badgeText: '#2563EB',
 		badgeBorder: 'rgba(37, 99, 235, 0.28)'
+	},
+	qa: {
+		id: 'qa',
+		name: 'QA',
+		label: 'Divisi QA',
+		href: '/qa',
+		roleDesc: 'Audit dokumen .docx jadi, cek format & kelayakan kirim',
+		badgeBg: 'rgba(13, 148, 136, 0.13)',
+		badgeText: '#0D9488',
+		badgeBorder: 'rgba(13, 148, 136, 0.30)'
 	},
 	designer: {
 		id: 'designer',
@@ -269,8 +279,102 @@ export const DIVISION_META: Record<DivisionId, DivisionMeta> = {
 };
 
 export function getDivisionForGate(gateType: string): DivisionId {
+	if (gateType === 'order_qa') return 'qa';
 	if (gateType === 'carousel_publish') return 'designer';
 	if (gateType === 'research_idea') return 'researcher';
 	if (gateType === 'marketing_weekly_report') return 'marketing';
 	return 'workers';
+}
+
+export function isOrderInQaStage(order: {
+	status: string;
+	generated_docx_filename?: string | null;
+}): boolean {
+	return (
+		order.status === 'qa_review' ||
+		order.status === 'ready_to_send' ||
+		order.status === 'completed_acc' ||
+		Boolean(order.generated_docx_filename)
+	);
+}
+
+export function isOrderRawProductionStage(order: {
+	status: string;
+	generated_docx_filename?: string | null;
+}): boolean {
+	return !isOrderInQaStage(order);
+}
+
+export interface OrderNotificationMeta {
+	clientName: string;
+	orderCode: string | null;
+	deadlineAt: string | null;
+	deadlineUrgency: 'overdue' | 'soon' | 'normal' | 'none';
+	documentLabel: string;
+	docxFilename: string | null;
+	hasDocx: boolean;
+	reportType: string | null;
+	packageType: string | null;
+}
+
+export function extractOrderNotificationMeta(item: {
+	entity_type: string;
+	title: string;
+	payload?: Record<string, unknown> | null;
+}): OrderNotificationMeta | null {
+	if (item.entity_type !== 'order') return null;
+	const p = item.payload ?? {};
+	const str = (key: string): string | null => {
+		const v = p[key];
+		return typeof v === 'string' && v.trim().length > 0 ? v.trim() : null;
+	};
+
+	const orderCode = str('order_code');
+	let clientName = str('client_name');
+	if (!clientName) {
+		const parenMatch = item.title.match(/\(([^)]+)\)\s*$/);
+		clientName = parenMatch ? parenMatch[1].trim() : orderCode ? `Klien ${orderCode}` : 'Klien';
+	}
+
+	const deadlineAt = str('deadline_at');
+	let deadlineUrgency: OrderNotificationMeta['deadlineUrgency'] = 'none';
+	if (deadlineAt) {
+		const dt = new Date(deadlineAt);
+		if (!Number.isNaN(dt.getTime())) {
+			const diffMs = dt.getTime() - Date.now();
+			if (diffMs < 0) deadlineUrgency = 'overdue';
+			else if (diffMs <= 48 * 3600 * 1000) deadlineUrgency = 'soon';
+			else deadlineUrgency = 'normal';
+		}
+	}
+
+	const docxFilename = str('generated_docx_filename');
+	const reportType = str('report_type');
+	const packageType = str('package_type');
+
+	let documentLabel = 'Dokumen Laporan';
+	if (docxFilename) {
+		documentLabel = docxFilename;
+	} else if (reportType || packageType) {
+		const reportText = reportType ? `Laporan ${reportType.toUpperCase()}` : 'Laporan';
+		const pkgText =
+			packageType === 'paket_lengkap'
+				? 'Paket Lengkap'
+				: packageType === 'paket_rapi'
+					? 'Paket Rapi'
+					: packageType;
+		documentLabel = pkgText ? `${reportText} · ${pkgText}` : reportText;
+	}
+
+	return {
+		clientName,
+		orderCode,
+		deadlineAt,
+		deadlineUrgency,
+		documentLabel,
+		docxFilename,
+		hasDocx: Boolean(docxFilename),
+		reportType,
+		packageType
+	};
 }

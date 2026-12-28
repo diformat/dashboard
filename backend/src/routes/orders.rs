@@ -910,6 +910,23 @@ async fn create_order_internal(
     )
     .await?;
 
+    let mut quote_payload = permission_payload_for_quote(
+        &order_code,
+        &agent1.guideline,
+        &agent1.quote,
+        &agent1.wa_reply_draft,
+    );
+    if let Some(obj) = quote_payload.as_object_mut() {
+        obj.insert("client_name".to_string(), json!(client_name));
+        obj.insert("deadline_at".to_string(), json!(deadline_at));
+        obj.insert("report_type".to_string(), json!(report_type.as_str()));
+        obj.insert("package_type".to_string(), json!(package_type.as_str()));
+        obj.insert(
+            "generated_docx_filename".to_string(),
+            serde_json::Value::Null,
+        );
+    }
+
     upsert_pending_permission(
         &mut tx,
         PermissionGateType::OrderQuote,
@@ -926,12 +943,7 @@ async fn create_order_internal(
             agent1.guideline.margin_cm.right,
             agent1.quote.total_price_idr
         ),
-        permission_payload_for_quote(
-            &order_code,
-            &agent1.guideline,
-            &agent1.quote,
-            &agent1.wa_reply_draft,
-        ),
+        quote_payload,
         "agent:guideline-quote",
     )
     .await?;
@@ -1852,6 +1864,23 @@ pub async fn run_extract_quote(
     .execute(&mut *tx)
     .await?;
 
+    let mut quote_payload = permission_payload_for_quote(
+        &row.order_code,
+        &agent1.guideline,
+        &agent1.quote,
+        &agent1.wa_reply_draft,
+    );
+    if let Some(obj) = quote_payload.as_object_mut() {
+        obj.insert("client_name".to_string(), json!(row.client_name));
+        obj.insert("deadline_at".to_string(), json!(row.deadline_at));
+        obj.insert("report_type".to_string(), json!(row.report_type));
+        obj.insert("package_type".to_string(), json!(row.package_type));
+        obj.insert(
+            "generated_docx_filename".to_string(),
+            json!(row.generated_docx_filename),
+        );
+    }
+
     upsert_pending_permission(
         &mut tx,
         PermissionGateType::OrderQuote,
@@ -1867,12 +1896,7 @@ pub async fn run_extract_quote(
             agent1.quote.total_price_idr,
             agent1.quote.urgency_level
         ),
-        permission_payload_for_quote(
-            &row.order_code,
-            &agent1.guideline,
-            &agent1.quote,
-            &agent1.wa_reply_draft,
-        ),
+        quote_payload,
         "agent:guideline-quote",
     )
     .await?;
@@ -1986,6 +2010,11 @@ pub async fn run_generate_outline(
         ),
         json!({
             "order_code": row.order_code,
+            "client_name": row.client_name,
+            "deadline_at": row.deadline_at,
+            "report_type": row.report_type,
+            "package_type": row.package_type,
+            "generated_docx_filename": row.generated_docx_filename,
             "chapters": outline
         }),
         "agent:outline-builder",
@@ -2283,6 +2312,11 @@ pub async fn run_order_qa(
         &qa.summary,
         json!({
             "order_code": row.order_code,
+            "client_name": row.client_name,
+            "deadline_at": row.deadline_at,
+            "report_type": row.report_type,
+            "package_type": row.package_type,
+            "generated_docx_filename": row.generated_docx_filename,
             "score": qa.score,
             "passed": qa.passed,
             "typos_count": qa.typos.len(),
@@ -2847,6 +2881,14 @@ pub async fn submit_worker_stage(
             let mut perm_payload =
                 permission_payload_for_quote(&row.order_code, &guideline, &quote, &wa_draft);
             if let Some(obj) = perm_payload.as_object_mut() {
+                obj.insert("client_name".to_string(), json!(row.client_name));
+                obj.insert("deadline_at".to_string(), json!(row.deadline_at));
+                obj.insert("report_type".to_string(), json!(row.report_type));
+                obj.insert("package_type".to_string(), json!(row.package_type));
+                obj.insert(
+                    "generated_docx_filename".to_string(),
+                    json!(row.generated_docx_filename),
+                );
                 obj.insert("submitted_by".to_string(), json!(actor_label));
             }
 
@@ -2929,6 +2971,11 @@ pub async fn submit_worker_stage(
                 &summary,
                 json!({
                     "order_code": row.order_code,
+                    "client_name": row.client_name,
+                    "deadline_at": row.deadline_at,
+                    "report_type": row.report_type,
+                    "package_type": row.package_type,
+                    "generated_docx_filename": row.generated_docx_filename,
                     "chapter_count": outline.len(),
                     "outline": outline,
                     "submitted_by": actor_label
@@ -3064,6 +3111,11 @@ pub async fn submit_worker_stage(
                 &summary,
                 json!({
                     "order_code": row.order_code,
+                    "client_name": row.client_name,
+                    "deadline_at": row.deadline_at,
+                    "report_type": row.report_type,
+                    "package_type": row.package_type,
+                    "generated_docx_filename": row.generated_docx_filename,
                     "score": qa_report.score,
                     "passed": qa_report.passed,
                     "build_version": build_version,

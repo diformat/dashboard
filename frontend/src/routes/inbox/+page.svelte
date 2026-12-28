@@ -4,8 +4,10 @@
 	import {
 		copyToClipboard,
 		DIVISION_META,
+		extractOrderNotificationMeta,
 		formatRelativeTime,
 		formatReporterName,
+		formatShortDate,
 		GATE_TYPE_META,
 		getDivisionForGate,
 		permissionEntityHref
@@ -15,10 +17,13 @@
 	import { toast } from '#lib/stores/toast.svelte.ts';
 	import type { PermissionRequest } from '#lib/types.ts';
 	import {
+		CalendarClock,
 		CheckCircle2,
 		Copy,
 		ExternalLink,
+		FileText,
 		Inbox,
+		User,
 		XCircle,
 		RefreshCw,
 		ShieldCheck
@@ -30,6 +35,26 @@
 	let gateFilter = $state<string>('all');
 	let decisionNotes = $state<Record<string, string>>({});
 	let busyId = $state<string | null>(null);
+
+	const enrichedItems = $derived(
+		items.map((item) => ({
+			item,
+			division: getDivisionForGate(item.gate_type),
+			orderMeta: extractOrderNotificationMeta(item),
+			previewUrls: getQaPreviewUrls(item),
+			missingItemsWa: getMissingItemsWa(item)
+		}))
+	);
+
+	function deadlineBadgeStyle(urgency: string): string {
+		if (urgency === 'overdue') {
+			return 'background-color: var(--danger-soft); color: var(--danger); border-color: var(--danger-border);';
+		}
+		if (urgency === 'soon') {
+			return 'background-color: rgba(245, 158, 11, 0.16); color: #B45309; border-color: rgba(245, 158, 11, 0.35);';
+		}
+		return 'background-color: var(--bg-elevated); color: var(--ink-primary); border-color: var(--border-hairline);';
+	}
 
 	function getQaPreviewUrls(item: PermissionRequest): string[] {
 		if (item.gate_type !== 'order_qa') return [];
@@ -102,7 +127,7 @@
 				Laporan &amp; izin dari <span class="stabilo-mark">tim kamu.</span>
 			</h1>
 			<p class="text-sm max-w-2xl" style="color: var(--ink-muted);">
-				Semua permintaan ACC dari Workers, Researcher, Designer, dan Marketing terkumpul di sini. Cukup cek ringkasannya lalu klik ACC atau Minta Revisi.
+				Semua permintaan ACC dari Workers, QA, Researcher, Designer, dan Marketing terkumpul di sini. Cukup cek ringkasannya lalu klik ACC atau Minta Revisi.
 			</p>
 		</div>
 		<button type="button" onclick={() => loadItems()} class="btn-ghost shrink-0">
@@ -137,7 +162,7 @@
 			<option value="all">Semua Divisi &amp; Laporan</option>
 			<option value="order_quote">Workers — Quote &amp; Panduan</option>
 			<option value="order_outline">Workers — Izin Outline</option>
-			<option value="order_qa">Workers — Laporan QA</option>
+			<option value="order_qa">QA — Audit Dokumen Jadi</option>
 			<option value="research_idea">Researcher — Ide Konten</option>
 			<option value="carousel_publish">Designer — Review Carousel</option>
 			<option value="marketing_weekly_report">Marketing — Laporan Mingguan</option>
@@ -148,7 +173,7 @@
 		<div class="paper-card p-8 text-center text-sm" style="color: var(--ink-muted);">
 			Memuat laporan tim...
 		</div>
-	{:else if items.length === 0}
+	{:else if enrichedItems.length === 0}
 		<div class="paper-card p-10 text-center space-y-2">
 			<Inbox class="h-8 w-8 mx-auto" style="color: var(--ink-muted);" />
 			<h2 class="font-extrabold text-base" style="color: var(--ink-primary);">Semua laporan beres!</h2>
@@ -158,59 +183,118 @@
 		</div>
 	{:else}
 		<div class="space-y-4">
-			{#each items as item (item.id)}
+			{#each enrichedItems as entry (entry.item.id)}
 				<article class="paper-card p-5 sm:p-6 space-y-4">
 					<div class="flex flex-col sm:flex-row sm:items-start justify-between gap-3">
-						<div class="flex items-start gap-3.5 min-w-0">
-							<DivisionIcon division={getDivisionForGate(item.gate_type)} size="lg" badge />
-							<div class="space-y-1.5 min-w-0">
+						<div class="flex items-start gap-3.5 min-w-0 flex-1">
+							<DivisionIcon division={entry.division} size="lg" badge />
+							<div class="space-y-2 min-w-0 flex-1">
 								<div class="flex flex-wrap items-center gap-2">
 									<span
 										class="text-[11px] font-extrabold"
-										style="color: {DIVISION_META[getDivisionForGate(item.gate_type)].badgeText};"
+										style="color: {DIVISION_META[entry.division].badgeText};"
 									>
-										{DIVISION_META[getDivisionForGate(item.gate_type)].label}
+										{DIVISION_META[entry.division].label}
 									</span>
 									<span class="rounded-full bg-[#FEF08A] text-[#0F172A] px-2.5 py-0.5 text-[10px] font-extrabold uppercase tracking-[0.08em]">
-										{GATE_TYPE_META[item.gate_type]?.badge ?? item.gate_type}
+										{GATE_TYPE_META[entry.item.gate_type]?.badge ?? entry.item.gate_type}
 									</span>
 									<span class="pill-label text-[10px]" style="background-color: var(--bg-subtle); color: var(--ink-secondary);">
-										{item.status}
+										{entry.item.status}
 									</span>
 									<span class="text-xs font-semibold" style="color: var(--accent-text);">
-										Dari: {formatReporterName(item.created_by, item.gate_type)}
+										Dari: {formatReporterName(entry.item.created_by, entry.item.gate_type)}
 									</span>
 									<span class="text-xs" style="color: var(--ink-muted);">
-										· {formatRelativeTime(item.created_at)}
+										· {formatRelativeTime(entry.item.created_at)}
 									</span>
 								</div>
-								<h2 class="text-base sm:text-lg font-extrabold" style="color: var(--ink-primary);">
-									{item.title}
-								</h2>
+
+								{#if entry.orderMeta}
+									<div class="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-0.5">
+										<div class="rounded-xl border px-3 py-2.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+											<p class="text-[9.5px] font-extrabold uppercase tracking-[0.08em] inline-flex items-center gap-1" style="color: var(--ink-muted);">
+												<User class="h-3 w-3" />
+												Nama Klien
+											</p>
+											<p class="text-sm sm:text-base font-extrabold leading-tight mt-0.5 truncate" style="color: var(--ink-primary);">
+												{entry.orderMeta.clientName}
+											</p>
+											{#if entry.orderMeta.orderCode}
+												<p class="font-mono text-[10.5px] font-bold mt-0.5" style="color: var(--accent-text);">
+													{entry.orderMeta.orderCode}
+												</p>
+											{/if}
+										</div>
+
+										<div class="rounded-xl border px-3 py-2.5" style={deadlineBadgeStyle(entry.orderMeta.deadlineUrgency)}>
+											<p class="text-[9.5px] font-extrabold uppercase tracking-[0.08em] inline-flex items-center gap-1 opacity-80">
+												<CalendarClock class="h-3 w-3" />
+												Deadline
+											</p>
+											<p class="text-sm sm:text-base font-extrabold leading-tight mt-0.5">
+												{entry.orderMeta.deadlineAt ? formatShortDate(entry.orderMeta.deadlineAt) : '—'}
+											</p>
+											{#if entry.orderMeta.deadlineAt}
+												<p class="text-[10.5px] font-bold mt-0.5 opacity-85">
+													{entry.orderMeta.deadlineUrgency === 'overdue'
+														? 'Terlewat · '
+														: entry.orderMeta.deadlineUrgency === 'soon'
+															? 'Mendesak · '
+															: ''}{formatRelativeTime(entry.orderMeta.deadlineAt)}
+												</p>
+											{/if}
+										</div>
+
+										<div
+											class="rounded-xl border px-3 py-2.5"
+											style={entry.orderMeta.hasDocx
+												? 'border-color: rgba(13, 148, 136, 0.35); background-color: rgba(13, 148, 136, 0.10); color: #0F766E;'
+												: 'border-color: var(--border-hairline); background-color: var(--bg-elevated); color: var(--ink-primary);'}
+										>
+											<p class="text-[9.5px] font-extrabold uppercase tracking-[0.08em] inline-flex items-center gap-1 opacity-80">
+												<FileText class="h-3 w-3" />
+												{entry.orderMeta.hasDocx ? 'Dokumen Jadi (.docx)' : 'Dokumen (Tahap Data)'}
+											</p>
+											<p class="text-sm font-extrabold leading-tight mt-0.5 break-all line-clamp-2">
+												{entry.orderMeta.documentLabel}
+											</p>
+										</div>
+									</div>
+								{:else}
+									<h2 class="text-base sm:text-lg font-extrabold" style="color: var(--ink-primary);">
+										{entry.item.title}
+									</h2>
+								{/if}
+
+								{#if entry.orderMeta}
+									<p class="text-xs font-bold" style="color: var(--ink-secondary);">
+										{entry.item.title}
+									</p>
+								{/if}
 								<p class="text-xs sm:text-sm" style="color: var(--ink-secondary);">
-									{item.summary}
+									{entry.item.summary}
 								</p>
 							</div>
 						</div>
 
-						<a href={permissionEntityHref(item.entity_type, item.entity_id)} class="btn-ghost text-xs py-1.5 px-3 shrink-0">
+						<a href={permissionEntityHref(entry.item.entity_type, entry.item.entity_id)} class="btn-ghost text-xs py-1.5 px-3 shrink-0">
 							Buka Item
 							<ExternalLink class="h-3.5 w-3.5" />
 						</a>
 					</div>
 
-					{#if getQaPreviewUrls(item).length > 0 || getMissingItemsWa(item)}
+					{#if entry.previewUrls.length > 0 || entry.missingItemsWa}
 						<div class="rounded-xl border p-3.5 space-y-2.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
 							<div class="flex flex-wrap items-center justify-between gap-2">
 								<p class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
-									Preview Visual QA ({getQaPreviewUrls(item).length} hal)
+									Preview Visual QA ({entry.previewUrls.length} hal)
 								</p>
-								{#if getMissingItemsWa(item)}
+								{#if entry.missingItemsWa}
 									<button
 										type="button"
 										onclick={() => {
-											const txt = getMissingItemsWa(item);
-											if (txt) copyMissingChecklist(txt);
+											if (entry.missingItemsWa) copyMissingChecklist(entry.missingItemsWa);
 										}}
 										class="btn-ghost text-[11px] py-1 px-2.5"
 									>
@@ -219,9 +303,9 @@
 									</button>
 								{/if}
 							</div>
-							{#if getQaPreviewUrls(item).length > 0}
+							{#if entry.previewUrls.length > 0}
 								<div class="sidebar-scroll flex gap-2.5 overflow-x-auto pb-1.5">
-									{#each getQaPreviewUrls(item) as url, idx (`${item.id}-pv-${idx}`)}
+									{#each entry.previewUrls as url, idx (`${entry.item.id}-pv-${idx}`)}
 										<a
 											href={url}
 											target="_blank"
@@ -246,22 +330,22 @@
 						<summary class="px-3.5 py-2 text-xs font-bold cursor-pointer select-none" style="color: var(--ink-secondary);">
 							Detail teknis laporan (JSON)
 						</summary>
-						<pre class="border-t border-[#334155] bg-[#0F172A] text-slate-200 p-3.5 text-[11px] font-mono overflow-x-auto max-h-56">{JSON.stringify(item.payload, null, 2)}</pre>
+						<pre class="border-t border-[#334155] bg-[#0F172A] text-slate-200 p-3.5 text-[11px] font-mono overflow-x-auto max-h-56">{JSON.stringify(entry.item.payload, null, 2)}</pre>
 					</details>
 
-					{#if item.status === 'pending'}
+					{#if entry.item.status === 'pending'}
 						<div class="flex flex-col sm:flex-row gap-2.5 pt-1">
 							<input
 								type="text"
 								class="archival-input flex-1 text-xs"
 								placeholder="Catatan Eksekutif (opsional, mis. margin sudah OK / perlu revisi bab 2)..."
-								bind:value={decisionNotes[item.id]}
+								bind:value={decisionNotes[entry.item.id]}
 							/>
 							<div class="flex items-center gap-2 shrink-0">
 								<button
 									type="button"
-									disabled={busyId === item.id}
-									onclick={() => decide(item, 'reject')}
+									disabled={busyId === entry.item.id}
+									onclick={() => decide(entry.item, 'reject')}
 									class="btn-danger text-xs py-2 px-3.5"
 								>
 									<XCircle class="h-4 w-4" />
@@ -269,20 +353,20 @@
 								</button>
 								<button
 									type="button"
-									disabled={busyId === item.id}
-									onclick={() => decide(item, 'approve')}
+									disabled={busyId === entry.item.id}
+									onclick={() => decide(entry.item, 'approve')}
 									class="btn-cobalt text-xs py-2 px-4"
 								>
 									<CheckCircle2 class="h-4 w-4" />
-									{busyId === item.id ? 'Memproses...' : 'Approve'}
+									{busyId === entry.item.id ? 'Memproses...' : 'Approve'}
 								</button>
 							</div>
 						</div>
-					{:else if item.decision_note || item.decided_by}
+					{:else if entry.item.decision_note || entry.item.decided_by}
 						<div class="rounded-xl border px-3.5 py-2.5 text-xs" style="border-color: var(--border-hairline); background-color: var(--bg-elevated); color: var(--ink-secondary);">
-							Diputuskan oleh <strong style="color: var(--ink-primary);">{item.decided_by ?? 'admin'}</strong>
-							{#if item.decided_at} · {formatRelativeTime(item.decided_at)}{/if}
-							{#if item.decision_note} — “{item.decision_note}”{/if}
+							Diputuskan oleh <strong style="color: var(--ink-primary);">{entry.item.decided_by ?? 'admin'}</strong>
+							{#if entry.item.decided_at} · {formatRelativeTime(entry.item.decided_at)}{/if}
+							{#if entry.item.decision_note} — “{entry.item.decision_note}”{/if}
 						</div>
 					{/if}
 				</article>

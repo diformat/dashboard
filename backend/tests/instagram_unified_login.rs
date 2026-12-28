@@ -80,6 +80,7 @@ struct MockMetaState {
     poll_counts: HashMap<String, usize>,
     next_container_idx: usize,
     force_token_invalid: bool,
+    simulate_publish_500_then_published: bool,
     last_media_payloads: Vec<Value>,
 }
 
@@ -168,9 +169,18 @@ async fn spawn_mock_meta_server() -> (String, Arc<Mutex<MockMetaState>>) {
                     }
                     let fields = q.get("fields").map(String::as_str).unwrap_or("");
                     if fields.contains("status_code") {
-                        let count = guard.poll_counts.entry(id.clone()).or_insert(0);
-                        *count += 1;
-                        let code = if *count == 1 { "IN_PROGRESS" } else { "FINISHED" };
+                        let count = {
+                            let entry = guard.poll_counts.entry(id.clone()).or_insert(0);
+                            *entry += 1;
+                            *entry
+                        };
+                        let code = if guard.simulate_publish_500_then_published && count >= 3 {
+                            "PUBLISHED"
+                        } else if count == 1 {
+                            "IN_PROGRESS"
+                        } else {
+                            "FINISHED"
+                        };
                         return (
                             StatusCode::OK,
                             Json(json!({ "id": id, "status_code": code })),
@@ -236,7 +246,25 @@ async fn spawn_mock_meta_server() -> (String, Arc<Mutex<MockMetaState>>) {
         )
         .route(
             "/v27.0/{id}/media",
-            post(
+            get(|State(st): State<Arc<Mutex<MockMetaState>>>| async move {
+                let guard = st.lock().unwrap();
+                if guard.simulate_publish_500_then_published {
+                    return (
+                        StatusCode::OK,
+                        Json(json!({
+                            "data": [{
+                                "id": "recovered_media_9001",
+                                "media_type": "CAROUSEL_ALBUM",
+                                "caption": "Recovered Carousel Caption",
+                                "permalink": "https://www.instagram.com/p/recovered_media_9001/",
+                                "timestamp": chrono::Utc::now().to_rfc3339()
+                            }]
+                        })),
+                    );
+                }
+                (StatusCode::OK, Json(json!({ "data": [] })))
+            })
+            .post(
                 |State(st): State<Arc<Mutex<MockMetaState>>>, Json(payload): Json<Value>| async move {
                     let mut guard = st.lock().unwrap();
                     if guard.force_token_invalid {
@@ -254,13 +282,24 @@ async fn spawn_mock_meta_server() -> (String, Arc<Mutex<MockMetaState>>) {
         )
         .route(
             "/v27.0/{id}/media_publish",
-            post(|Json(payload): Json<Value>| async move {
-                let cid = payload
-                    .get("creation_id")
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown");
-                Json(json!({ "id": format!("media_{cid}") }))
-            }),
+            post(
+                |State(st): State<Arc<Mutex<MockMetaState>>>, Json(payload): Json<Value>| async move {
+                    if st.lock().unwrap().simulate_publish_500_then_published {
+                        return (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            Json(json!({ "error": { "code": 2, "message": "Temporary upstream timeout" } })),
+                        );
+                    }
+                    let cid = payload
+                        .get("creation_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or("unknown");
+                    (
+                        StatusCode::OK,
+                        Json(json!({ "id": format!("media_{cid}") })),
+                    )
+                },
+            ),
         )
         .with_state(state.clone());
 
@@ -1164,4 +1203,189 @@ async fn test_instagram_db_settings_and_webhook_verify_token() {
     assert_ne!(rotated, "diformat_custom_token_2026");
     assert_eq!(regen_val["has_app_secret"], true);
     assert_eq!(regen_val["configured"], true);
+}
+
+#[tokio::test]
+async fn test_instagram_publish_recovery_and_async_mode() {
+    let (mock_base, mock_state) = spawn_mock_meta_server().await;
+    let (app, _state, _tmp) = setup_app(&mock_base).await;
+    let token = login_admin(&app).await;
+
+    // Connect Instagram account via manual-connect
+    let conn_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/integrations/instagram/manual-connect")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "access_token": "SUAT_RECOVERY_TOKEN_123",
+                        "preferred_ig_account_id": "ig_1001"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conn_resp.status(), StatusCode::OK);
+
+    // 1. Create ready 2-slide JPEG carousel matching the mock recovered caption
+    let boundary = "RECOVERBOUND1";
+    let mp = build_multipart(
+        boundary,
+        &[
+            ("title", "Recovery Carousel"),
+            ("caption", "Recovered Carousel Caption"),
+            ("status", "ready"),
+        ],
+        &[
+            ("slides", "s1.jpg", "image/jpeg", tiny_jpeg()),
+            ("slides", "s2.jpg", "image/jpeg", tiny_jpeg()),
+        ],
+    );
+    let c1_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/carousels")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(mp))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(c1_resp.status(), StatusCode::CREATED);
+    let c1_val: Value =
+        serde_json::from_slice(&c1_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let c1_id = c1_val["id"].as_str().unwrap().to_string();
+
+    // Simulate HTTP 500 on media_publish while creation_id becomes PUBLISHED and /media has the post
+    mock_state
+        .lock()
+        .unwrap()
+        .simulate_publish_500_then_published = true;
+
+    let pub_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/carousels/{c1_id}/publish-now"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "check_quota": true }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(pub_resp.status(), StatusCode::OK);
+    let pub_val: Value =
+        serde_json::from_slice(&pub_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(pub_val["status"], "published");
+    assert_eq!(pub_val["ig_post_id"], "recovered_media_9001");
+    assert_eq!(
+        pub_val["ig_permalink"],
+        "https://www.instagram.com/p/recovered_media_9001/"
+    );
+
+    // 2. Disable simulated error and verify async_mode=true returns 202 Accepted and completes
+    mock_state
+        .lock()
+        .unwrap()
+        .simulate_publish_500_then_published = false;
+
+    let mp2 = build_multipart(
+        "ASYNCBOUND1",
+        &[
+            ("title", "Async Publish Test"),
+            ("caption", "Async mode caption"),
+            ("status", "ready"),
+        ],
+        &[("slides", "async.jpg", "image/jpeg", tiny_jpeg())],
+    );
+    let c2_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/carousels")
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    "multipart/form-data; boundary=ASYNCBOUND1",
+                )
+                .body(Body::from(mp2))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(c2_resp.status(), StatusCode::CREATED);
+    let c2_val: Value =
+        serde_json::from_slice(&c2_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let c2_id = c2_val["id"].as_str().unwrap().to_string();
+
+    let async_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/carousels/{c2_id}/publish-now"))
+                .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "check_quota": true, "async_mode": true }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(async_resp.status(), StatusCode::ACCEPTED);
+
+    let mut final_val = Value::Null;
+    for _ in 0..20 {
+        let get_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/api/v1/carousels/{c2_id}"))
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(get_resp.status(), StatusCode::OK);
+        final_val =
+            serde_json::from_slice(&get_resp.into_body().collect().await.unwrap().to_bytes())
+                .unwrap();
+        if final_val["status"] == "published" {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+
+    assert_eq!(final_val["status"], "published");
+    assert!(
+        final_val["ig_post_id"]
+            .as_str()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false),
+        "expected non-empty ig_post_id"
+    );
+    assert!(
+        final_val["ig_permalink"]
+            .as_str()
+            .map(|s| s.starts_with("https://www.instagram.com/p/"))
+            .unwrap_or(false),
+        "expected populated ig_permalink"
+    );
 }

@@ -6,6 +6,8 @@
 		formatIdr,
 		formatRelativeTime,
 		formatShortDate,
+		isOrderInQaStage,
+		isOrderRawProductionStage,
 		ORDER_STATUS_META
 	} from '#lib/format.ts';
 	import { inbox } from '#lib/stores/inbox.svelte.ts';
@@ -19,6 +21,7 @@
 	} from '#lib/types.ts';
 	import {
 		CalendarClock,
+		FileCheck,
 		FileText,
 		Plus,
 		Search,
@@ -33,6 +36,7 @@
 	let stats = $state<OrderStatsResponse | null>(null);
 	let loading = $state(true);
 
+	let pipelineScope = $state<'workers' | 'all'>('workers');
 	let statusFilter = $state<string>('all');
 	let reportFilter = $state<string>('all');
 	let searchQuery = $state('');
@@ -50,15 +54,22 @@
 	let newGuidelineFile = $state<File | null>(null);
 	let newPhotos = $state<File[]>([]);
 
-	const statusKeys: OrderStatus[] = [
-		'intake_pending',
-		'quoted',
-		'outline_approval',
-		'drafting',
-		'qa_review',
-		'ready_to_send',
-		'completed_acc'
-	];
+	const workerStatusKeys: OrderStatus[] = ['intake_pending', 'quoted', 'outline_approval', 'drafting'];
+	const qaStatusKeys: OrderStatus[] = ['qa_review', 'ready_to_send', 'completed_acc'];
+
+	const qaTotalCount = $derived.by(() => {
+		if (!stats) return orders.filter(isOrderInQaStage).length;
+		return (
+			stats.by_status.qa_review +
+			stats.by_status.ready_to_send +
+			stats.by_status.completed_acc
+		);
+	});
+
+	const visibleOrders = $derived.by(() => {
+		if (pipelineScope === 'all' || statusFilter !== 'all') return orders;
+		return orders.filter(isOrderRawProductionStage);
+	});
 
 	function defaultDeadline(): string {
 		const dt = new Date(Date.now() + 4 * 24 * 60 * 60 * 1000);
@@ -161,13 +172,13 @@
 		<div class="space-y-2">
 			<span class="pill-label pill-cobalt">
 				<FileText class="h-3.5 w-3.5" />
-				Divisi Workers · Produksi Laporan &amp; Dokumen
+				Divisi Workers · Data Mentah &amp; Produksi Laporan
 			</span>
 			<h1 class="text-3xl sm:text-4xl font-extrabold tracking-[-0.03em] leading-[1.1]" style="color: var(--ink-primary);">
-				Laporan kerja <span class="stabilo-mark">tim Workers.</span>
+				Antrean produksi <span class="stabilo-mark">tim Workers.</span>
 			</h1>
 			<p class="text-sm max-w-2xl" style="color: var(--ink-muted);">
-				Tim Workers menyiapkan analisis panduan, estimasi WA, outline, file .docx presisi, dan cek QA—kamu sebagai Manager pegang tombol ACC di setiap tahap.
+				Fokus pada order yang masih berupa data mentah, quote panduan, outline, dan penyusunan `.docx`. Begitu dokumen jadi, audit berpindah ke <strong>Divisi QA</strong>.
 			</p>
 		</div>
 		<div class="flex flex-wrap items-center gap-2 shrink-0">
@@ -185,13 +196,51 @@
 		</div>
 	</div>
 
-	<!-- Dark Ink 7-Stage Pipeline Strip -->
+	<!-- Division Scope Switcher -->
+	<div class="paper-card p-3 flex flex-wrap items-center justify-between gap-2.5">
+		<div class="flex flex-wrap items-center gap-1.5">
+			<button
+				type="button"
+				onclick={() => {
+					pipelineScope = 'workers';
+					statusFilter = 'all';
+					loadData();
+				}}
+				class="segmented-pill {pipelineScope === 'workers' && statusFilter === 'all' ? 'segmented-pill-active' : ''}"
+			>
+				Antrean Workers · Data &amp; Produksi
+			</button>
+			<button
+				type="button"
+				onclick={() => {
+					pipelineScope = 'all';
+					statusFilter = 'all';
+					loadData();
+				}}
+				class="segmented-pill {pipelineScope === 'all' && statusFilter === 'all' ? 'segmented-pill-active' : ''}"
+			>
+				Semua Pipeline ({stats?.total_orders ?? orders.length})
+			</button>
+		</div>
+
+		<a
+			href="/qa"
+			class="inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-extrabold transition-colors hover:opacity-90 shrink-0"
+			style="background-color: rgba(13, 148, 136, 0.13); color: #0D9488; border-color: rgba(13, 148, 136, 0.30);"
+		>
+			<FileCheck class="h-3.5 w-3.5" />
+			Divisi QA · Dokumen Jadi ({qaTotalCount})
+			<ArrowRight class="h-3.5 w-3.5" />
+		</a>
+	</div>
+
+	<!-- Dark Ink 7-Stage Pipeline Strip grouped by Workers vs QA -->
 	<div class="rounded-2xl border border-[#334155] bg-[#0F172A] p-4 sm:p-5 text-white shadow-lg space-y-3.5">
 		<div class="flex flex-wrap items-center justify-between gap-2">
 			<div class="flex items-center gap-2">
 				<Sparkles class="h-4 w-4 text-[#FEF08A]" />
 				<span class="text-[11px] font-bold uppercase tracking-[0.08em] text-[#93C5FD]">
-					7 Tahap Produksi Tim Workers · Klik tahap untuk filter
+					1 Pipeline Terpadu: Workers (Data &amp; Produksi) → QA (Dokumen Jadi)
 				</span>
 			</div>
 			{#if stats}
@@ -203,40 +252,77 @@
 			{/if}
 		</div>
 
-		<div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-2">
-			<button
-				type="button"
-				onclick={() => {
-					statusFilter = 'all';
-					loadData();
-				}}
-				class="rounded-xl border px-3 py-2.5 text-left transition-all cursor-pointer {statusFilter === 'all'
-					? 'bg-[#2563EB] border-[#60A5FA] text-white'
-					: 'bg-[#1E293B] border-[#334155] text-slate-200 hover:border-[#93C5FD]'}"
-			>
-				<p class="text-[10px] font-bold uppercase tracking-[0.06em] opacity-80">Semua</p>
-				<p class="text-xl font-extrabold tabular-nums mt-0.5">{stats?.total_orders ?? 0}</p>
-			</button>
+		<div class="grid grid-cols-1 xl:grid-cols-12 gap-2.5">
+			<div class="xl:col-span-7 space-y-1.5">
+				<p class="text-[9.5px] font-extrabold uppercase tracking-[0.08em] text-[#93C5FD]">
+					Workers · Data &amp; Produksi
+				</p>
+				<div class="grid grid-cols-2 sm:grid-cols-5 gap-2">
+					<button
+						type="button"
+						onclick={() => {
+							statusFilter = 'all';
+							pipelineScope = 'all';
+							loadData();
+						}}
+						class="rounded-xl border px-3 py-2 text-left transition-all cursor-pointer {statusFilter === 'all' && pipelineScope === 'all'
+							? 'bg-[#2563EB] border-[#60A5FA] text-white'
+							: 'bg-[#1E293B] border-[#334155] text-slate-200 hover:border-[#93C5FD]'}"
+					>
+						<p class="text-[10px] font-bold uppercase tracking-[0.06em] opacity-80">Semua</p>
+						<p class="text-lg font-extrabold tabular-nums mt-0.5">{stats?.total_orders ?? 0}</p>
+					</button>
 
-			{#each statusKeys as key (key)}
-				<button
-					type="button"
-					onclick={() => {
-						statusFilter = key;
-						loadData();
-					}}
-					class="rounded-xl border px-3 py-2.5 text-left transition-all cursor-pointer {statusFilter === key
-						? 'bg-[#2563EB] border-[#60A5FA] text-white'
-						: 'bg-[#1E293B] border-[#334155] text-slate-200 hover:border-[#93C5FD]'}"
-				>
-					<p class="text-[10px] font-bold uppercase tracking-[0.06em] opacity-80 truncate">
-						{ORDER_STATUS_META[key].shortLabel}
-					</p>
-					<p class="text-xl font-extrabold tabular-nums mt-0.5">
-						{stats?.by_status[key] ?? 0}
-					</p>
-				</button>
-			{/each}
+					{#each workerStatusKeys as key (key)}
+						<button
+							type="button"
+							onclick={() => {
+								statusFilter = key;
+								pipelineScope = 'workers';
+								loadData();
+							}}
+							class="rounded-xl border px-3 py-2 text-left transition-all cursor-pointer {statusFilter === key
+								? 'bg-[#2563EB] border-[#60A5FA] text-white'
+								: 'bg-[#1E293B] border-[#334155] text-slate-200 hover:border-[#93C5FD]'}"
+						>
+							<p class="text-[10px] font-bold uppercase tracking-[0.06em] opacity-80 truncate">
+								{ORDER_STATUS_META[key].shortLabel}
+							</p>
+							<p class="text-lg font-extrabold tabular-nums mt-0.5">
+								{stats?.by_status[key] ?? 0}
+							</p>
+						</button>
+					{/each}
+				</div>
+			</div>
+
+			<div class="xl:col-span-5 space-y-1.5">
+				<p class="text-[9.5px] font-extrabold uppercase tracking-[0.08em] text-[#5EEAD4]">
+					QA · Dokumen Jadi
+				</p>
+				<div class="grid grid-cols-3 gap-2">
+					{#each qaStatusKeys as key (key)}
+						<button
+							type="button"
+							onclick={() => {
+								statusFilter = key;
+								pipelineScope = 'all';
+								loadData();
+							}}
+							class="rounded-xl border px-3 py-2 text-left transition-all cursor-pointer {statusFilter === key
+								? 'bg-[#0D9488] border-[#5EEAD4] text-white'
+								: 'bg-[#132A2E] border-[#1E4B4F] text-teal-100 hover:border-[#5EEAD4]'}"
+						>
+							<p class="text-[10px] font-bold uppercase tracking-[0.06em] opacity-85 truncate">
+								{ORDER_STATUS_META[key].shortLabel}
+							</p>
+							<p class="text-lg font-extrabold tabular-nums mt-0.5">
+								{stats?.by_status[key] ?? 0}
+							</p>
+						</button>
+					{/each}
+				</div>
+			</div>
 		</div>
 	</div>
 
@@ -266,29 +352,48 @@
 		<div class="paper-card p-8 text-center text-sm" style="color: var(--ink-muted);">
 			Memuat antrean order...
 		</div>
-	{:else if orders.length === 0}
+	{:else if visibleOrders.length === 0}
 		<div class="paper-card p-10 text-center space-y-3">
 			<FileText class="h-8 w-8 mx-auto" style="color: var(--ink-muted);" />
-			<h2 class="font-extrabold text-base" style="color: var(--ink-primary);">Belum ada order di filter ini</h2>
+			<h2 class="font-extrabold text-base" style="color: var(--ink-primary);">
+				{pipelineScope === 'workers' && statusFilter === 'all'
+					? 'Semua data mentah sudah masuk tahap dokumen jadi!'
+					: 'Belum ada order di filter ini'}
+			</h2>
 			<p class="text-sm max-w-md mx-auto" style="color: var(--ink-muted);">
-				Bagikan link publik <span class="font-mono font-bold">/order</span> ke klien atau klik <strong>Input Order</strong> untuk memasukkan bahan secara cepat.
+				{#if pipelineScope === 'workers' && statusFilter === 'all'}
+					Cek dokumen `.docx` yang sudah siap diaudit di halaman <a href="/qa" class="font-bold underline" style="color: #0D9488;">Divisi QA</a> atau klik <strong>Semua Pipeline</strong>.
+				{:else}
+					Bagikan link publik <span class="font-mono font-bold">/order</span> ke klien atau klik <strong>Input Order</strong> untuk memasukkan bahan secara cepat.
+				{/if}
 			</p>
 		</div>
 	{:else}
 		<div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-			{#each orders as o (o.id)}
+			{#each visibleOrders as o (o.id)}
 				<a
 					href="/orders/{o.id}"
 					class="paper-card paper-card-interactive p-5 flex flex-col justify-between gap-4 no-underline"
 				>
 					<div class="space-y-3">
-						<div class="flex items-start justify-between gap-2">
+						<div class="flex flex-wrap items-start justify-between gap-2">
 							<span class="font-mono text-xs font-extrabold px-2 py-0.5 rounded-md" style="background-color: var(--bg-subtle); color: var(--ink-primary);">
 								{o.order_code}
 							</span>
-							<span class="pill-label text-[10px]" style={statusBadgeStyle(o.status)}>
-								{ORDER_STATUS_META[o.status]?.shortLabel ?? o.status}
-							</span>
+							<div class="flex flex-wrap items-center gap-1.5">
+								{#if isOrderInQaStage(o)}
+									<span class="pill-label text-[9.5px]" style="background-color: rgba(13, 148, 136, 0.13); color: #0D9488; border: 1px solid rgba(13, 148, 136, 0.30);">
+										Dokumen .docx Jadi · QA
+									</span>
+								{:else}
+									<span class="pill-label text-[9.5px]" style="background-color: rgba(37, 99, 235, 0.10); color: #2563EB; border: 1px solid rgba(37, 99, 235, 0.25);">
+										Data &amp; Produksi · Workers
+									</span>
+								{/if}
+								<span class="pill-label text-[10px]" style={statusBadgeStyle(o.status)}>
+									{ORDER_STATUS_META[o.status]?.shortLabel ?? o.status}
+								</span>
+							</div>
 						</div>
 
 						<div>
@@ -300,7 +405,11 @@
 							</p>
 						</div>
 
-						{#if o.extracted_guideline}
+						{#if o.generated_docx_filename}
+							<div class="rounded-lg border px-2.5 py-1.5 text-[11px] font-bold truncate" style="border-color: rgba(13, 148, 136, 0.30); background-color: rgba(13, 148, 136, 0.08); color: #0F766E;">
+								{o.generated_docx_filename}
+							</div>
+						{:else if o.extracted_guideline}
 							<div class="rounded-lg border px-2.5 py-1.5 text-[11px] font-mono" style="border-color: var(--border-hairline); background-color: var(--bg-elevated); color: var(--ink-secondary);">
 								{o.extracted_guideline.paper_size} · Margin {o.extracted_guideline.margin_cm.top}-{o.extracted_guideline.margin_cm.left}-{o.extracted_guideline.margin_cm.bottom}-{o.extracted_guideline.margin_cm.right} cm
 							</div>

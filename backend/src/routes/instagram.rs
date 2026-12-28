@@ -1263,7 +1263,8 @@ pub async fn carousel_instagram_preflight(
     params(("id" = String, Path, description = "Carousel ID")),
     request_body = Option<PublishCarouselNowRequest>,
     responses(
-        (status = 200, description = "Published directly to Instagram via Unified Login", body = CarouselDetailDto),
+        (status = 200, description = "Published directly to Instagram via Unified Login (synchronous mode)", body = CarouselDetailDto),
+        (status = 202, description = "Background publish accepted and running (async_mode=true)", body = CarouselDetailDto),
         (status = 400, description = "Preflight validation failed"),
         (status = 409, description = "Carousel is not ready/failed or currently locked")
     )
@@ -1273,7 +1274,7 @@ pub async fn publish_carousel_now(
     principal: Principal,
     Path(id): Path<String>,
     body: Option<Json<PublishCarouselNowRequest>>,
-) -> Result<Json<CarouselDetailDto>, AppError> {
+) -> Result<(StatusCode, Json<CarouselDetailDto>), AppError> {
     principal.require_scope(ApiScope::CarouselsPublish)?;
     let opts = body.map(|Json(b)| b).unwrap_or_default();
 
@@ -1364,15 +1365,92 @@ pub async fn publish_carousel_now(
     let combined_caption =
         compose_instagram_caption(&detail.carousel.caption, &detail.carousel.hashtags);
 
-    match publish_to_instagram(
+    if opts.async_mode.unwrap_or(false) {
+        let bg_state = state.clone();
+        let bg_meta_cfg = meta_cfg;
+        let bg_conn_id = active_conn.id;
+        let bg_ig_account_id = active_conn.ig_account_id;
+        let bg_access_token = access_token;
+        let bg_slides = detail.carousel.slides;
+        let bg_caption = combined_caption;
+        let bg_id = id.clone();
+        let bg_actor_id = actor_id;
+        let bg_actor_label = actor_label;
+
+        tokio::spawn(async move {
+            let outcome = publish_to_instagram(
+                &bg_meta_cfg,
+                &bg_ig_account_id,
+                &bg_access_token,
+                &bg_slides,
+                &bg_caption,
+            )
+            .await;
+            if let Err(db_err) = finalize_instagram_publish(
+                &bg_state,
+                &bg_id,
+                &bg_conn_id,
+                &bg_ig_account_id,
+                actor_type,
+                &bg_actor_id,
+                &bg_actor_label,
+                &outcome,
+            )
+            .await
+            {
+                tracing::error!(
+                    carousel_id = %bg_id,
+                    error = %db_err,
+                    "Failed to persist background Instagram publish result"
+                );
+            }
+        });
+
+        let current = fetch_carousel_detail_pub(&state, &id).await?;
+        return Ok((StatusCode::ACCEPTED, Json(current)));
+    }
+
+    let outcome = publish_to_instagram(
         &meta_cfg,
         &active_conn.ig_account_id,
         &access_token,
         &detail.carousel.slides,
         &combined_caption,
     )
-    .await
-    {
+    .await;
+    finalize_instagram_publish(
+        &state,
+        &id,
+        &active_conn.id,
+        &active_conn.ig_account_id,
+        actor_type,
+        &actor_id,
+        &actor_label,
+        &outcome,
+    )
+    .await?;
+
+    match outcome {
+        Ok(_) => Ok((
+            StatusCode::OK,
+            Json(fetch_carousel_detail_pub(&state, &id).await?),
+        )),
+        Err(err) => Err(err.into()),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finalize_instagram_publish(
+    state: &AppState,
+    carousel_id: &str,
+    connection_id: &str,
+    ig_account_id: &str,
+    actor_type: &str,
+    actor_id: &str,
+    actor_label: &str,
+    outcome: &Result<crate::instagram::PublishedInstagramMedia, crate::instagram::MetaApiError>,
+) -> Result<(), AppError> {
+    match outcome {
         Ok(published) => {
             let done_at = Utc::now().to_rfc3339();
             let mut tx = state.pool.begin().await?;
@@ -1385,37 +1463,36 @@ pub async fn publish_carousel_now(
             .bind(&published.permalink)
             .bind(&done_at)
             .bind(&done_at)
-            .bind(&id)
+            .bind(carousel_id)
             .execute(&mut *tx)
             .await?;
 
             record_activity(
                 &mut *tx,
-                &id,
+                carousel_id,
                 actor_type,
-                &actor_id,
-                &actor_label,
+                actor_id,
+                actor_label,
                 "published",
                 json!({
                     "method": "instagram_unified_login",
                     "ig_post_id": published.ig_media_id,
                     "ig_permalink": published.permalink,
-                    "ig_account_id": active_conn.ig_account_id,
+                    "ig_account_id": ig_account_id,
                     "creation_id": published.creation_id,
                     "is_carousel": published.is_carousel
                 }),
             )
             .await?;
             tx.commit().await?;
-
-            Ok(Json(fetch_carousel_detail_pub(&state, &id).await?))
+            Ok(())
         }
         Err(err) => {
             let fail_at = Utc::now().to_rfc3339();
             let err_msg = err.to_string();
 
             if err.kind == MetaErrorKind::TokenInvalid {
-                let _ = mark_connection_reconnect_required(&state, &active_conn.id, &err_msg).await;
+                let _ = mark_connection_reconnect_required(state, connection_id, &err_msg).await;
             }
 
             let mut tx = state.pool.begin().await?;
@@ -1425,16 +1502,16 @@ pub async fn publish_carousel_now(
             )
             .bind(&err_msg)
             .bind(&fail_at)
-            .bind(&id)
+            .bind(carousel_id)
             .execute(&mut *tx)
             .await?;
 
             record_activity(
                 &mut *tx,
-                &id,
+                carousel_id,
                 actor_type,
-                &actor_id,
-                &actor_label,
+                actor_id,
+                actor_label,
                 "failed",
                 json!({
                     "method": "instagram_unified_login",
@@ -1445,8 +1522,7 @@ pub async fn publish_carousel_now(
             )
             .await?;
             tx.commit().await?;
-
-            Err(err.into())
+            Ok(())
         }
     }
 }

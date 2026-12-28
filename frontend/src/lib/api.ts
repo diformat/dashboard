@@ -32,7 +32,11 @@ import type {
 	UpdateCarouselPayload,
 	UpdateInstagramConfigPayload,
 	UpdateOrderPayload,
-	UpdateResearchIdeaPayload
+	UpdateResearchIdeaPayload,
+	WorkplaceNote,
+	WorkplaceNoteColor,
+	WorkplaceNoteListResponse,
+	WorkplaceNoteRole
 } from './types.ts';
 
 const API_BASE_OVERRIDE_KEY = 'diformat_api_base_url';
@@ -584,10 +588,10 @@ export const api = {
 	getCarouselInstagramPreflight: (carouselId: string) =>
 		request<InstagramPreflightResponse>(`/api/v1/carousels/${carouselId}/instagram-preflight`),
 
-	publishCarouselNow: (carouselId: string, checkQuota = true) =>
+	publishCarouselNow: (carouselId: string, checkQuota = true, asyncMode = true) =>
 		request<CarouselDetail>(`/api/v1/carousels/${carouselId}/publish-now`, {
 			method: 'POST',
-			body: JSON.stringify({ check_quota: checkQuota })
+			body: JSON.stringify({ check_quota: checkQuota, async_mode: asyncMode })
 		}),
 
 	// ---------- Divisi Marketing — Weekly Reports & LLM Analytics ----------
@@ -635,6 +639,41 @@ export const api = {
 
 	deleteMarketingReport: (id: string) =>
 		request<void>(`/api/v1/marketing/reports/${id}`, {
+			method: 'DELETE'
+		}),
+
+	// ---------- Workplace Note Board (all roles) ----------
+	listWorkplaceNotes: (limit = 8) =>
+		request<WorkplaceNoteListResponse>(`/api/v1/workplace/notes?limit=${limit}`),
+
+	createWorkplaceNote: (payload: {
+		content: string;
+		author_role?: WorkplaceNoteRole;
+		author_label?: string;
+		color?: WorkplaceNoteColor;
+	}) =>
+		request<WorkplaceNote>('/api/v1/workplace/notes', {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		}),
+
+	updateWorkplaceNote: (
+		id: string,
+		payload: {
+			content?: string;
+			author_role?: WorkplaceNoteRole;
+			author_label?: string;
+			color?: WorkplaceNoteColor;
+			pinned?: boolean;
+		}
+	) =>
+		request<WorkplaceNote>(`/api/v1/workplace/notes/${id}`, {
+			method: 'PATCH',
+			body: JSON.stringify(payload)
+		}),
+
+	deleteWorkplaceNote: (id: string) =>
+		request<void>(`/api/v1/workplace/notes/${id}`, {
 			method: 'DELETE'
 		})
 };

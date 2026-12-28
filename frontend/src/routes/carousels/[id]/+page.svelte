@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { api } from '#lib/api.ts';
@@ -34,7 +34,6 @@
 		Trash2,
 		Unlock,
 		AlertTriangle,
-		Lock,
 		ImagePlus,
 		ArrowUp,
 		ArrowDown,
@@ -102,12 +101,60 @@
 		void loadPreflight(d.id);
 	}
 
+	let publishPollTimer: ReturnType<typeof setInterval> | null = null;
+	let pollInFlight = false;
+
+	function stopPublishPolling() {
+		if (publishPollTimer) {
+			clearInterval(publishPollTimer);
+			publishPollTimer = null;
+		}
+		pollInFlight = false;
+	}
+
+	function startPublishPolling(carouselId: string) {
+		if (publishPollTimer) return;
+		publishPollTimer = setInterval(async () => {
+			if (pollInFlight) return;
+			pollInFlight = true;
+			try {
+				const fresh = await api.getCarousel(carouselId);
+				if (fresh.status === 'published') {
+					stopPublishPolling();
+					syncFromDetail(fresh);
+					await inbox.refresh();
+					toast.success('Carousel berhasil dipublish ke Instagram!');
+				} else if (fresh.status === 'failed') {
+					stopPublishPolling();
+					syncFromDetail(fresh);
+					await inbox.refresh();
+					toast.error(fresh.last_error || 'Publish Instagram gagal.');
+				} else {
+					detail = fresh;
+				}
+			} catch {
+				// Ignore transient network hiccups during polling
+			} finally {
+				pollInFlight = false;
+			}
+		}, 2500);
+	}
+
+	onDestroy(() => {
+		stopPublishPolling();
+	});
+
 	async function loadDetail() {
 		if (!id) return;
 		loading = true;
 		try {
 			const d = await api.getCarousel(id);
 			syncFromDetail(d);
+			if (d.status === 'publishing') {
+				startPublishPolling(d.id);
+			} else {
+				stopPublishPolling();
+			}
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : 'Gagal memuat carousel');
 		} finally {
@@ -143,10 +190,16 @@
 		if (!detail) return;
 		publishingNow = true;
 		try {
-			const updated = await api.publishCarouselNow(detail.id, true);
+			const updated = await api.publishCarouselNow(detail.id, true, true);
 			syncFromDetail(updated);
 			await inbox.refresh();
-			toast.success('Carousel berhasil dipublikasikan ke Instagram via Unified Login!');
+			if (updated.status === 'publishing') {
+				toast.success('Sedang mengirim carousel ke Instagram di latar belakang...');
+				startPublishPolling(updated.id);
+			} else if (updated.status === 'published') {
+				stopPublishPolling();
+				toast.success('Carousel berhasil dipublikasikan ke Instagram via Unified Login!');
+			}
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : 'Gagal mempublikasikan ke Instagram');
 			await loadDetail();
@@ -385,7 +438,7 @@
 					<div>
 						<p class="font-bold">Menunggu review lu (Human-in-the-Loop)</p>
 						<p class="text-xs opacity-80 mt-0.5">
-							Cek preview Instagram di kanan &amp; pastikan tidak ada typo atau kata "joki", lalu klik Approve → Ready.
+							Cek preview Instagram di kanan &amp; pastikan tidak ada typo atau istilah yang kurang sesuai branding layanan rapi dokumen, lalu klik Approve → Ready.
 						</p>
 					</div>
 				</div>
@@ -402,7 +455,7 @@
 				<div class="flex items-start gap-2.5 text-sm">
 					<AlertTriangle class="h-4 w-4 shrink-0 mt-0.5" />
 					<div>
-						<p class="font-bold">Publish gagal dilaporkan oleh agent</p>
+						<p class="font-bold">Publish gagal dilaporkan oleh sistem</p>
 						<p class="opacity-90 font-mono text-xs mt-0.5">{detail.last_error || 'Unknown error'}</p>
 					</div>
 				</div>
@@ -417,11 +470,11 @@
 				style="background-color: var(--accent-soft); border-color: var(--accent-soft-border); color: var(--accent-text);"
 			>
 				<div class="flex items-start gap-2.5 text-sm">
-					<Lock class="h-4 w-4 shrink-0 mt-0.5" />
+					<RefreshCw class="h-4 w-4 shrink-0 mt-0.5 animate-spin" />
 					<div>
-						<p class="font-bold">Sedang dikunci oleh agent: <span class="font-mono">{detail.locked_by || '-'}</span></p>
+						<p class="font-bold">Sedang mengirim slide ke Instagram... Halaman akan update otomatis saat selesai.</p>
 						<p class="text-xs opacity-90 mt-0.5">
-							Lease habis: {formatShortDate(detail.locked_until)} ({formatRelativeTime(detail.locked_until)})
+							Diproses oleh: <span class="font-mono">{detail.locked_by || '-'}</span> • Lease habis: {formatShortDate(detail.locked_until)} ({formatRelativeTime(detail.locked_until)})
 						</p>
 					</div>
 				</div>
@@ -430,17 +483,28 @@
 					Force Unlock
 				</button>
 			</div>
-		{:else if detail.status === 'published' && detail.ig_permalink}
+		{:else if detail.status === 'published'}
 			<div
-				class="rounded-xl border px-4 py-3 flex items-center justify-between gap-3 text-sm"
+				class="rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-sm"
 				style="background-color: var(--success-soft); border-color: var(--success-border); color: var(--success);"
 			>
-				<span>
-					Published ke Instagram • ID <strong class="font-mono">{detail.ig_post_id}</strong> ({formatShortDate(detail.published_at)})
-				</span>
-				<a href={detail.ig_permalink} target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 font-bold underline">
-					Lihat Post <ExternalLink class="h-3.5 w-3.5" />
-				</a>
+				<div class="flex items-center gap-2">
+					<CheckCircle2 class="h-4 w-4 shrink-0" />
+					<span>
+						Berhasil dipublish ke Instagram
+						{#if detail.ig_post_id}
+							• IG Media ID <strong class="font-mono">{detail.ig_post_id}</strong>
+						{/if}
+						{#if detail.published_at}
+							({formatShortDate(detail.published_at)})
+						{/if}
+					</span>
+				</div>
+				{#if detail.ig_permalink}
+					<a href={detail.ig_permalink} target="_blank" rel="noopener noreferrer" class="inline-flex items-center gap-1 font-bold underline shrink-0">
+						Buka di Instagram <ExternalLink class="h-3.5 w-3.5" />
+					</a>
+				{/if}
 			</div>
 		{/if}
 

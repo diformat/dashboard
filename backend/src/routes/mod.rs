@@ -18,6 +18,7 @@ pub mod openapi;
 pub mod orders;
 pub mod permissions;
 pub mod research;
+pub mod workplace;
 
 #[utoipa::path(
     get,
@@ -341,6 +342,15 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/permissions/{id}/decide",
             post(permissions::decide_permission),
+        )
+        // Workplace Note Board (accessible to Executive & all roles)
+        .route(
+            "/api/v1/workplace/notes",
+            get(workplace::list_workplace_notes).post(workplace::create_workplace_note),
+        )
+        .route(
+            "/api/v1/workplace/notes/{id}",
+            patch(workplace::update_workplace_note).delete(workplace::delete_workplace_note),
         );
 
     if matches!(state.storage, StorageClient::Local(_)) {

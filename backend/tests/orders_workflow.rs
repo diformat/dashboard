@@ -1635,3 +1635,237 @@ async fn test_executive_client_files_state_rollback_and_revision_log() {
     assert_eq!(rb2_json["status"], "quoted");
     assert_eq!(rb2_json["pending_permissions"].as_array().unwrap().len(), 0);
 }
+
+#[tokio::test]
+async fn test_order_permission_enrichment_and_workplace_notes() {
+    let (app, _tmp) = setup_app().await;
+    let jwt = login_admin(&app).await;
+
+    // 1. Create an order and verify GET /api/v1/permissions enriches order metadata
+    let deadline = (Utc::now() + Duration::days(3)).to_rfc3339();
+    let mp = build_multipart(
+        "ENRICHBOUND1",
+        &[
+            ("client_name", "Raka Pratama"),
+            ("client_wa", "081211122233"),
+            ("report_type", "kkn"),
+            ("package_type", "paket_lengkap"),
+            ("deadline_at", &deadline),
+            ("raw_notes", "Logbook KKN Desa Makmur minggu 1-4."),
+            (
+                "guideline_text",
+                "A4, margin 4-4-3-3 cm, Times New Roman 12 pt.",
+            ),
+        ],
+        &[],
+    );
+    let create_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/orders")
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    "multipart/form-data; boundary=ENRICHBOUND1",
+                )
+                .body(Body::from(mp))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_resp.status(), StatusCode::CREATED);
+    let order = json_body(create_resp).await;
+    let order_code = order["order_code"].as_str().unwrap().to_string();
+
+    let perms_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/permissions?status=pending")
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(perms_resp.status(), StatusCode::OK);
+    let perms_json = json_body(perms_resp).await;
+    let order_perm = perms_json["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|p| p["entity_type"] == "order")
+        .expect("expected order permission");
+    assert_eq!(order_perm["payload"]["client_name"], "Raka Pratama");
+    assert_eq!(order_perm["payload"]["order_code"], order_code);
+    assert_eq!(order_perm["payload"]["deadline_at"], deadline);
+    assert_eq!(order_perm["payload"]["report_type"], "kkn");
+    assert_eq!(order_perm["payload"]["package_type"], "paket_lengkap");
+    assert!(order_perm["payload"]
+        .get("generated_docx_filename")
+        .is_some());
+
+    // 2. Create a non-admin API key with ONLY research:read scope
+    let key_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/api-keys")
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "name": "research-reader", "scopes": ["research:read"] }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(key_resp.status(), StatusCode::CREATED);
+    let research_key = json_body(key_resp).await["raw_key"]
+        .as_str()
+        .unwrap()
+        .to_string();
+
+    // 3. Executive posts a pinned note on Workplace Note Board
+    let exec_note_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/workplace/notes")
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "content": "Prioritaskan audit QA klien deadline besok pagi.",
+                        "author_role": "executive",
+                        "color": "yellow"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(exec_note_resp.status(), StatusCode::CREATED);
+    let exec_note = json_body(exec_note_resp).await;
+    let exec_note_id = exec_note["id"].as_str().unwrap().to_string();
+    assert_eq!(exec_note["author_role"], "executive");
+    assert_eq!(exec_note["author_label"], "Executive");
+    assert_eq!(exec_note["pinned"], true);
+
+    // 4. API key with unrelated scope (research:read) can READ Executive's note
+    let list_by_key = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .uri("/api/v1/workplace/notes")
+                .header(header::AUTHORIZATION, format!("Bearer {research_key}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(list_by_key.status(), StatusCode::OK);
+    let list_json = json_body(list_by_key).await;
+    assert_eq!(list_json["max_board_slots"], 8);
+    assert_eq!(list_json["items"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        list_json["items"][0]["content"],
+        "Prioritaskan audit QA klien deadline besok pagi."
+    );
+
+    // 5. Same research:read key can POST its own note (role auto-inferred as researcher)
+    let div_note_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/workplace/notes")
+                .header(header::AUTHORIZATION, format!("Bearer {research_key}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "content": "2 ide studi kasus baru sudah siap di meja ACC.",
+                        "color": "green"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(div_note_resp.status(), StatusCode::CREATED);
+    let div_note = json_body(div_note_resp).await;
+    let div_note_id = div_note["id"].as_str().unwrap().to_string();
+    assert_eq!(div_note["author_role"], "researcher");
+    assert_eq!(div_note["author_label"], "research-reader");
+
+    // 6. Research key CANNOT edit or delete Executive's note (403 Forbidden)
+    let forbid_del = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/workplace/notes/{exec_note_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {research_key}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(forbid_del.status(), StatusCode::FORBIDDEN);
+
+    // 7. Research key CAN delete its own note, and Executive can update & delete its own note
+    let patch_exec = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/workplace/notes/{exec_note_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "content": "Update: fokus QA Raka Pratama dulu.", "color": "teal" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patch_exec.status(), StatusCode::OK);
+    let patched = json_body(patch_exec).await;
+    assert_eq!(patched["color"], "teal");
+    assert_eq!(patched["content"], "Update: fokus QA Raka Pratama dulu.");
+
+    let del_own = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/workplace/notes/{div_note_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {research_key}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_own.status(), StatusCode::NO_CONTENT);
+
+    let del_exec = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/workplace/notes/{exec_note_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_exec.status(), StatusCode::NO_CONTENT);
+}

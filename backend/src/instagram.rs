@@ -376,9 +376,9 @@ pub fn decrypt_token(config: &Config, encoded: &str) -> Result<String, AppError>
         .map_err(|_| AppError::Internal("Decrypted access token is not valid UTF-8".to_string()))
 }
 
-fn build_http_client() -> Result<Client, MetaApiError> {
+fn build_http_client_with_timeout(timeout_secs: u64) -> Result<Client, MetaApiError> {
     Client::builder()
-        .timeout(StdDuration::from_secs(20))
+        .timeout(StdDuration::from_secs(timeout_secs))
         .build()
         .map_err(|e| MetaApiError {
             kind: MetaErrorKind::Other,
@@ -387,6 +387,10 @@ fn build_http_client() -> Result<Client, MetaApiError> {
             message: format!("HTTP client init failed: {e}"),
             status_code: None,
         })
+}
+
+fn build_http_client() -> Result<Client, MetaApiError> {
+    build_http_client_with_timeout(45)
 }
 
 fn graph_endpoint(cfg: &MetaInstagramConfig, path: &str) -> String {
@@ -1296,6 +1300,152 @@ async fn wait_for_container_ready(
     })
 }
 
+fn is_transient_publish_error(err: &MetaApiError) -> bool {
+    if err.kind != MetaErrorKind::Other {
+        return false;
+    }
+    if matches!(err.code, Some(1 | 2)) {
+        return true;
+    }
+    // Skip recovery for definitive 4xx client errors (400/401/403/404, etc.)
+    if let Some(status) = err.status_code {
+        if (400..500).contains(&status) {
+            return false;
+        }
+    }
+    true
+}
+
+async fn verify_publish_after_transient_error(
+    client: &Client,
+    cfg: &MetaInstagramConfig,
+    access_token: &str,
+    ig_account_id: &str,
+    creation_id: &str,
+    combined_caption: &str,
+    is_carousel: bool,
+) -> Option<PublishedInstagramMedia> {
+    let settle_ms = if cfg.container_poll_interval_ms == 0 {
+        0
+    } else {
+        cfg.container_poll_interval_ms.min(2000)
+    };
+    let mut is_published = false;
+
+    for _ in 0..3 {
+        if settle_ms > 0 {
+            tokio::time::sleep(StdDuration::from_millis(settle_ms)).await;
+        }
+        let Ok(status_body) = graph_get(
+            client,
+            cfg,
+            access_token,
+            creation_id,
+            &[("fields", "status_code,status")],
+        )
+        .await
+        else {
+            continue;
+        };
+
+        let status_code = status_body
+            .get("status_code")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_ascii_uppercase();
+
+        match status_code.as_str() {
+            "PUBLISHED" => {
+                is_published = true;
+                break;
+            }
+            "ERROR" | "EXPIRED" => return None,
+            _ => {}
+        }
+    }
+
+    if !is_published {
+        return None;
+    }
+
+    let media_path = format!("{ig_account_id}/media");
+    let expected_caption_prefix: String = combined_caption.trim().chars().take(40).collect();
+    let now = Utc::now();
+
+    let mut recovered_id: Option<String> = None;
+    let mut recovered_permalink: Option<String> = None;
+
+    if let Ok(listing) = graph_get(
+        client,
+        cfg,
+        access_token,
+        &media_path,
+        &[
+            ("fields", "id,caption,permalink,timestamp,media_type"),
+            ("limit", "5"),
+        ],
+    )
+    .await
+    {
+        if let Some(items) = listing.get("data").and_then(Value::as_array) {
+            let mut best_score: i32 = -1;
+            for item in items {
+                let Some(id) = item
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty())
+                else {
+                    continue;
+                };
+                let media_type = item
+                    .get("media_type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_uppercase();
+                let caption = item
+                    .get("caption")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .trim();
+                let is_recent = item
+                    .get("timestamp")
+                    .and_then(Value::as_str)
+                    .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
+                    .map(|dt| (now - dt.with_timezone(&Utc)).num_seconds().abs() <= 300)
+                    .unwrap_or(false);
+
+                let type_matches = if is_carousel {
+                    media_type == "CAROUSEL_ALBUM"
+                } else {
+                    media_type == "IMAGE" || media_type == "CAROUSEL_ALBUM"
+                };
+                let caption_matches = !expected_caption_prefix.is_empty()
+                    && caption.starts_with(&expected_caption_prefix);
+
+                let score = (if caption_matches { 4 } else { 0 })
+                    + (if type_matches { 2 } else { 0 })
+                    + (if is_recent { 1 } else { 0 });
+
+                if score > best_score {
+                    best_score = score;
+                    recovered_id = Some(id.to_string());
+                    recovered_permalink = item
+                        .get("permalink")
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                }
+            }
+        }
+    }
+
+    Some(PublishedInstagramMedia {
+        ig_media_id: recovered_id.unwrap_or_else(|| creation_id.to_string()),
+        permalink: recovered_permalink,
+        creation_id: creation_id.to_string(),
+        is_carousel,
+    })
+}
+
 pub async fn publish_to_instagram(
     cfg: &MetaInstagramConfig,
     ig_account_id: &str,
@@ -1317,6 +1467,7 @@ pub async fn publish_to_instagram(
     }
 
     let client = build_http_client()?;
+    let publish_client = build_http_client_with_timeout(90)?;
     let media_path = format!("{ig_account_id}/media");
     let publish_path = format!("{ig_account_id}/media_publish");
 
@@ -1400,14 +1551,41 @@ pub async fn publish_to_instagram(
         (parent_id, true)
     };
 
-    let publish_res = graph_post_json(
-        &client,
+    let publish_res = match graph_post_json(
+        &publish_client,
         cfg,
         access_token,
         &publish_path,
         &json!({ "creation_id": creation_id }),
     )
-    .await?;
+    .await
+    {
+        Ok(val) => val,
+        Err(publish_err) => {
+            if is_transient_publish_error(&publish_err) {
+                if let Some(recovered) = verify_publish_after_transient_error(
+                    &client,
+                    cfg,
+                    access_token,
+                    ig_account_id,
+                    &creation_id,
+                    combined_caption,
+                    is_carousel,
+                )
+                .await
+                {
+                    tracing::warn!(
+                        creation_id = %creation_id,
+                        ig_media_id = %recovered.ig_media_id,
+                        original_error = %publish_err,
+                        "Recovered Instagram publish success after transient media_publish error"
+                    );
+                    return Ok(recovered);
+                }
+            }
+            return Err(publish_err);
+        }
+    };
 
     let ig_media_id = publish_res
         .get("id")

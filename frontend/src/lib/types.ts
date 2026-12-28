@@ -766,3 +766,34 @@ export interface MarketingOverviewResponse {
 	unacknowledged_count: number;
 	latest_report: MarketingWeeklyReport | null;
 }
+
+// ---------- Workplace Note Board ----------
+
+export type WorkplaceNoteRole =
+	| 'executive'
+	| 'workers'
+	| 'qa'
+	| 'designer'
+	| 'researcher'
+	| 'marketing';
+
+export type WorkplaceNoteColor = 'yellow' | 'blue' | 'teal' | 'green' | 'purple' | 'rose';
+
+export interface WorkplaceNote {
+	id: string;
+	content: string;
+	author_role: WorkplaceNoteRole;
+	author_label: string;
+	color: WorkplaceNoteColor;
+	pinned: boolean;
+	created_by_type: string;
+	created_by_id: string;
+	created_at: string;
+	updated_at: string;
+}
+
+export interface WorkplaceNoteListResponse {
+	items: WorkplaceNote[];
+	total: number;
+	max_board_slots: number;
+}

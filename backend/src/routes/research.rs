@@ -211,29 +211,44 @@ pub async fn create_research_idea(
     .execute(&mut *tx)
     .await?;
 
+    let perm_title = format!("Ide Riset: {title}");
+    let perm_summary = format!(
+        "Kartu ide {} ({}) menunggu approval Eksekutif.",
+        payload.idea_type.as_str(),
+        source_type
+    );
+    let perm_payload = json!({
+        "idea_type": payload.idea_type.as_str(),
+        "source_type": source_type,
+        "hook": payload.hook.trim(),
+        "angle": payload.angle.trim(),
+        "outline_points": payload.outline_points
+    });
+
     upsert_pending_permission(
         &mut tx,
         PermissionGateType::ResearchIdea,
         "research_idea",
         &id,
-        &format!("Ide Riset: {title}"),
-        &format!(
-            "Kartu ide {} ({}) menunggu approval Eksekutif.",
-            payload.idea_type.as_str(),
-            source_type
-        ),
-        json!({
-            "idea_type": payload.idea_type.as_str(),
-            "source_type": source_type,
-            "hook": payload.hook.trim(),
-            "angle": payload.angle.trim(),
-            "outline_points": payload.outline_points
-        }),
+        &perm_title,
+        &perm_summary,
+        perm_payload.clone(),
         &actor_label,
     )
     .await?;
 
     tx.commit().await?;
+
+    crate::telegram::spawn_notify_permission(
+        state.clone(),
+        PermissionGateType::ResearchIdea,
+        "research_idea".to_string(),
+        id.clone(),
+        perm_title,
+        perm_summary,
+        perm_payload,
+        actor_label,
+    );
 
     Ok((
         StatusCode::CREATED,

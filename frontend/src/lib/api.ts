@@ -28,11 +28,15 @@ import type {
 	ResearchListResponse,
 	StartInstagramOAuthResponse,
 	StatsResponse,
+	TelegramDetectChatsResponse,
+	TelegramStatusResponse,
+	TelegramTestResponse,
 	TransitionOrderStatePayload,
 	UpdateCarouselPayload,
 	UpdateInstagramConfigPayload,
 	UpdateOrderPayload,
 	UpdateResearchIdeaPayload,
+	UpdateTelegramConfigPayload,
 	WorkplaceNote,
 	WorkplaceNoteColor,
 	WorkplaceNoteListResponse,
@@ -675,5 +679,26 @@ export const api = {
 	deleteWorkplaceNote: (id: string) =>
 		request<void>(`/api/v1/workplace/notes/${id}`, {
 			method: 'DELETE'
+		}),
+
+	// ---------- Telegram Bot Real-time Notifications ----------
+	getTelegramStatus: () => request<TelegramStatusResponse>('/api/v1/integrations/telegram/status'),
+
+	updateTelegramConfig: (payload: UpdateTelegramConfigPayload) =>
+		request<TelegramStatusResponse>('/api/v1/integrations/telegram/config', {
+			method: 'PUT',
+			body: JSON.stringify(payload)
+		}),
+
+	detectTelegramChats: (payload: { bot_token?: string } = {}) =>
+		request<TelegramDetectChatsResponse>('/api/v1/integrations/telegram/detect-chats', {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		}),
+
+	sendTelegramTest: (payload: { chat_id?: string; message?: string } = {}) =>
+		request<TelegramTestResponse>('/api/v1/integrations/telegram/test', {
+			method: 'POST',
+			body: JSON.stringify(payload)
 		})
 };

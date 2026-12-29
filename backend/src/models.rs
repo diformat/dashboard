@@ -1545,3 +1545,72 @@ pub struct UpdateWorkplaceNoteRequest {
     pub color: Option<String>,
     pub pinned: Option<bool>,
 }
+
+// ============================================================
+// Telegram Real-time Notifications
+// ============================================================
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct TelegramStatusResponse {
+    pub configured: bool,
+    pub enabled: bool,
+    pub has_bot_token: bool,
+    pub bot_token_masked: Option<String>,
+    pub bot_username: Option<String>,
+    pub chat_ids: Vec<String>,
+    pub notify_gates: Vec<String>,
+    pub notify_workplace_notes: bool,
+    pub notify_instagram_publish: bool,
+    pub dashboard_base_url: Option<String>,
+    pub has_db_overrides: bool,
+    pub last_sent_at: Option<String>,
+    pub last_error: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct UpdateTelegramConfigRequest {
+    pub enabled: Option<bool>,
+    pub bot_token: Option<String>,
+    pub clear_bot_token: Option<bool>,
+    pub chat_ids: Option<Vec<String>>,
+    pub notify_gates: Option<Vec<String>>,
+    pub notify_workplace_notes: Option<bool>,
+    pub notify_instagram_publish: Option<bool>,
+    pub dashboard_base_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct DetectTelegramChatsRequest {
+    pub bot_token: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct TelegramDetectedChat {
+    pub chat_id: String,
+    pub chat_type: String,
+    pub title: String,
+    pub username: Option<String>,
+    pub last_message_preview: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct TelegramDetectChatsResponse {
+    pub bot_username: Option<String>,
+    pub bot_first_name: Option<String>,
+    pub chats: Vec<TelegramDetectedChat>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct SendTelegramTestRequest {
+    pub chat_id: Option<String>,
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct TelegramTestResponse {
+    pub ok: bool,
+    pub sent_count: usize,
+    pub bot_username: Option<String>,
+    pub message: String,
+}

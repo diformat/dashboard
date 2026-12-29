@@ -1883,6 +1883,7 @@ mod tests {
             },
             rate_limits: Default::default(),
             marketing_schedule: Default::default(),
+            telegram: Default::default(),
         }
     }
 

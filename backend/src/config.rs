@@ -94,6 +94,27 @@ impl Default for RateLimitConfig {
 }
 
 #[derive(Debug, Clone)]
+pub struct TelegramConfig {
+    pub enabled: bool,
+    pub bot_token: Option<String>,
+    pub chat_ids: Vec<String>,
+    pub api_base_url: String,
+    pub dashboard_base_url: Option<String>,
+}
+
+impl Default for TelegramConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            bot_token: None,
+            chat_ids: Vec::new(),
+            api_base_url: "https://api.telegram.org".to_string(),
+            dashboard_base_url: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct Config {
     pub host: String,
     pub port: u16,
@@ -118,6 +139,7 @@ pub struct Config {
     pub rate_limits: RateLimitConfig,
     pub meta_instagram: MetaInstagramConfig,
     pub marketing_schedule: MarketingScheduleConfig,
+    pub telegram: TelegramConfig,
 }
 
 impl Config {
@@ -432,6 +454,37 @@ impl Config {
             )?,
         };
 
+        let tg_defaults = TelegramConfig::default();
+        let telegram_enabled = env::var("TELEGRAM_NOTIFICATIONS_ENABLED")
+            .ok()
+            .map(|v| {
+                !matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "0" | "false" | "no" | "off"
+                )
+            })
+            .unwrap_or(tg_defaults.enabled);
+        let telegram_bot_token = opt_env("TELEGRAM_BOT_TOKEN");
+        let telegram_chat_ids = opt_env("TELEGRAM_CHAT_ID")
+            .map(|raw| {
+                raw.split(',')
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let telegram_api_base_url = opt_env("TELEGRAM_API_BASE_URL")
+            .map(|v| v.trim_end_matches('/').to_string())
+            .unwrap_or(tg_defaults.api_base_url);
+        let telegram_dashboard_base_url = meta_instagram.frontend_base_url.clone();
+        let telegram = TelegramConfig {
+            enabled: telegram_enabled,
+            bot_token: telegram_bot_token,
+            chat_ids: telegram_chat_ids,
+            api_base_url: telegram_api_base_url,
+            dashboard_base_url: telegram_dashboard_base_url,
+        };
+
         Ok(Self {
             host,
             port,
@@ -456,6 +509,7 @@ impl Config {
             rate_limits,
             meta_instagram,
             marketing_schedule,
+            telegram,
         })
     }
 }

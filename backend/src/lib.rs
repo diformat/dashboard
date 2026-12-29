@@ -22,6 +22,7 @@ pub mod media;
 pub mod models;
 pub mod routes;
 pub mod storage;
+pub mod telegram;
 
 pub fn client_ip_from_headers(headers: &HeaderMap) -> String {
     headers

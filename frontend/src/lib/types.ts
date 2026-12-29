@@ -797,3 +797,54 @@ export interface WorkplaceNoteListResponse {
 	total: number;
 	max_board_slots: number;
 }
+
+// ---------- Telegram Bot Real-time Notifications ----------
+
+export interface TelegramStatusResponse {
+	configured: boolean;
+	enabled: boolean;
+	has_bot_token: boolean;
+	bot_token_masked: string | null;
+	bot_username: string | null;
+	chat_ids: string[];
+	notify_gates: string[];
+	notify_workplace_notes: boolean;
+	notify_instagram_publish: boolean;
+	dashboard_base_url: string | null;
+	has_db_overrides: boolean;
+	last_sent_at: string | null;
+	last_error: string | null;
+	updated_at: string | null;
+}
+
+export interface UpdateTelegramConfigPayload {
+	enabled?: boolean;
+	bot_token?: string | null;
+	clear_bot_token?: boolean;
+	chat_ids?: string[];
+	notify_gates?: string[];
+	notify_workplace_notes?: boolean;
+	notify_instagram_publish?: boolean;
+	dashboard_base_url?: string | null;
+}
+
+export interface TelegramDetectedChat {
+	chat_id: string;
+	chat_type: string;
+	title: string;
+	username: string | null;
+	last_message_preview: string | null;
+}
+
+export interface TelegramDetectChatsResponse {
+	bot_username: string | null;
+	bot_first_name: string | null;
+	chats: TelegramDetectedChat[];
+}
+
+export interface TelegramTestResponse {
+	ok: boolean;
+	sent_count: number;
+	bot_username: string | null;
+	message: string;
+}

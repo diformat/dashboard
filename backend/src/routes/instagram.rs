@@ -1485,6 +1485,13 @@ async fn finalize_instagram_publish(
             )
             .await?;
             tx.commit().await?;
+            crate::telegram::spawn_notify_instagram_publish(
+                state.clone(),
+                carousel_id.to_string(),
+                true,
+                published.permalink.clone(),
+                None,
+            );
             Ok(())
         }
         Err(err) => {
@@ -1522,6 +1529,13 @@ async fn finalize_instagram_publish(
             )
             .await?;
             tx.commit().await?;
+            crate::telegram::spawn_notify_instagram_publish(
+                state.clone(),
+                carousel_id.to_string(),
+                false,
+                None,
+                Some(err_msg),
+            );
             Ok(())
         }
     }

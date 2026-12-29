@@ -360,6 +360,7 @@ async fn setup_app(mock_base: &str) -> (Router, AppState, tempfile::TempDir) {
         },
         rate_limits: Default::default(),
         marketing_schedule: Default::default(),
+        telegram: Default::default(),
     });
 
     let pool = init_db(&config).await.unwrap();
@@ -930,6 +931,7 @@ async fn setup_empty_meta_app() -> (Router, tempfile::TempDir) {
         meta_instagram: MetaInstagramConfig::default(),
         rate_limits: Default::default(),
         marketing_schedule: Default::default(),
+        telegram: Default::default(),
     });
 
     let pool = init_db(&config).await.unwrap();

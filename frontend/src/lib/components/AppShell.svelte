@@ -42,6 +42,7 @@
 		PanelLeftClose,
 		PanelLeftOpen,
 		RefreshCw,
+		Send,
 		ShieldCheck,
 		Sun,
 		User,
@@ -77,6 +78,7 @@
 	const isResearcherActive = $derived(pathname.startsWith('/research'));
 	const isMarketingActive = $derived(pathname.startsWith('/marketing'));
 	const isInstagramActive = $derived(pathname.startsWith('/integrations/instagram'));
+	const isTelegramActive = $derived(pathname.startsWith('/integrations/telegram'));
 	const isKeysActive = $derived(pathname.startsWith('/keys'));
 	const isInboxActive = $derived(pathname.startsWith('/inbox'));
 
@@ -109,6 +111,9 @@
 		}
 		if (isInstagramActive) {
 			return { group: 'Integrasi & API', current: 'Instagram Unified Login' };
+		}
+		if (isTelegramActive) {
+			return { group: 'Integrasi & API', current: 'Telegram Bot' };
 		}
 		if (isKeysActive) {
 			return { group: 'Integrasi & API', current: 'API Keys & Token' };
@@ -380,6 +385,19 @@
 				</a>
 
 				<a
+					href="/integrations/telegram"
+					class="sidebar-link {isTelegramActive ? 'sidebar-link-active' : ''} {collapsed
+						? 'justify-center px-0'
+						: ''}"
+					title="Telegram Bot — Notifikasi Real-time"
+				>
+					<Send class="h-3.5 w-3.5 shrink-0" />
+					{#if !collapsed}
+						<span class="truncate">Telegram Bot</span>
+					{/if}
+				</a>
+
+				<a
 					href="/keys"
 					class="sidebar-link {isKeysActive ? 'sidebar-link-active' : ''} {collapsed
 						? 'justify-center px-0'
@@ -546,6 +564,10 @@
 						<a href="/integrations/instagram" onclick={closeOverlays} class="sidebar-link {isInstagramActive ? 'sidebar-link-active' : ''}">
 							<Camera class="h-3.5 w-3.5 shrink-0" />
 							<span class="truncate">Instagram</span>
+						</a>
+						<a href="/integrations/telegram" onclick={closeOverlays} class="sidebar-link {isTelegramActive ? 'sidebar-link-active' : ''}">
+							<Send class="h-3.5 w-3.5 shrink-0" />
+							<span class="truncate">Telegram Bot</span>
 						</a>
 						<a href="/keys" onclick={closeOverlays} class="sidebar-link {isKeysActive ? 'sidebar-link-active' : ''}">
 							<KeyRound class="h-3.5 w-3.5 shrink-0" />

@@ -18,6 +18,7 @@ pub mod openapi;
 pub mod orders;
 pub mod permissions;
 pub mod research;
+pub mod telegram;
 pub mod workplace;
 
 #[utoipa::path(
@@ -224,6 +225,23 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/integrations/instagram/connections/{id}",
             delete(instagram::delete_instagram_connection),
+        )
+        // Telegram Real-time Notifications
+        .route(
+            "/api/v1/integrations/telegram/status",
+            get(telegram::get_telegram_status),
+        )
+        .route(
+            "/api/v1/integrations/telegram/config",
+            put(telegram::update_telegram_config),
+        )
+        .route(
+            "/api/v1/integrations/telegram/detect-chats",
+            post(telegram::detect_telegram_chats),
+        )
+        .route(
+            "/api/v1/integrations/telegram/test",
+            post(telegram::send_telegram_test),
         )
         // Meta Webhooks & App Review Callbacks
         .route(

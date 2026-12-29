@@ -116,6 +116,7 @@ async fn setup_test_app() -> (Router, AppState, tempfile::TempDir) {
         meta_instagram: Default::default(),
         rate_limits: Default::default(),
         marketing_schedule: Default::default(),
+        telegram: Default::default(),
     });
 
     let pool = init_db(&config).await.unwrap();

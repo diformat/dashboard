@@ -681,21 +681,41 @@ pub async fn create_carousel(
     )
     .await?;
 
-    if status == CarouselStatus::InReview {
+    let notify_review = if status == CarouselStatus::InReview {
+        let perm_title = format!("Review Carousel IG: {title}");
+        let perm_summary =
+            format!("{slide_count} slide menunggu approval untuk masuk Ready Queue.");
+        let perm_payload = json!({ "status": "in_review", "slide_count": slide_count, "caption": payload.caption });
         upsert_pending_permission(
             &mut tx,
             PermissionGateType::CarouselPublish,
             "carousel",
             &carousel_id,
-            &format!("Review Carousel IG: {title}"),
-            &format!("{slide_count} slide menunggu approval untuk masuk Ready Queue."),
-            json!({ "status": "in_review", "slide_count": slide_count, "caption": payload.caption }),
+            &perm_title,
+            &perm_summary,
+            perm_payload.clone(),
             &actor_label,
         )
         .await?;
-    }
+        Some((perm_title, perm_summary, perm_payload))
+    } else {
+        None
+    };
 
     tx.commit().await?;
+
+    if let Some((perm_title, perm_summary, perm_payload)) = notify_review {
+        crate::telegram::spawn_notify_permission(
+            state.clone(),
+            PermissionGateType::CarouselPublish,
+            "carousel".to_string(),
+            carousel_id.clone(),
+            perm_title,
+            perm_summary,
+            perm_payload,
+            actor_label,
+        );
+    }
 
     let detail = fetch_carousel_detail(&state, &carousel_id).await?;
     Ok((StatusCode::CREATED, Json(detail)).into_response())
@@ -992,6 +1012,7 @@ pub async fn update_carousel(
     .execute(&mut *tx)
     .await?;
 
+    let mut notify_review = None;
     if old_status != new_status {
         record_activity(
             &mut *tx,
@@ -1005,17 +1026,21 @@ pub async fn update_carousel(
         .await?;
 
         if new_status == "in_review" {
+            let perm_title = format!("Review Carousel IG: {title}");
+            let perm_summary = "Carousel masuk review dan menunggu approval sebelum tayang.";
+            let perm_payload = json!({ "status": "in_review", "caption": caption });
             upsert_pending_permission(
                 &mut tx,
                 PermissionGateType::CarouselPublish,
                 "carousel",
                 &id,
-                &format!("Review Carousel IG: {title}"),
-                "Carousel masuk review dan menunggu approval sebelum tayang.",
-                json!({ "status": "in_review", "caption": caption }),
+                &perm_title,
+                perm_summary,
+                perm_payload.clone(),
                 &actor_label,
             )
             .await?;
+            notify_review = Some((perm_title, perm_summary.to_string(), perm_payload));
         } else if old_status == "in_review" && new_status == "ready" {
             auto_resolve_pending_permissions(
                 &mut *tx,
@@ -1053,6 +1078,19 @@ pub async fn update_carousel(
     }
 
     tx.commit().await?;
+
+    if let Some((perm_title, perm_summary, perm_payload)) = notify_review {
+        crate::telegram::spawn_notify_permission(
+            state.clone(),
+            PermissionGateType::CarouselPublish,
+            "carousel".to_string(),
+            id.clone(),
+            perm_title,
+            perm_summary,
+            perm_payload,
+            actor_label,
+        );
+    }
 
     Ok(Json(fetch_carousel_detail(&state, &id).await?))
 }

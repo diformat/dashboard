@@ -927,28 +927,42 @@ async fn create_order_internal(
         );
     }
 
+    let perm_title = format!("Quote & Panduan: {order_code} ({client_name})");
+    let perm_summary = format!(
+        "Laporan {} ({}) • Margin {}-{}-{}-{} cm • Estimasi Rp {}",
+        report_type.label(),
+        package_type.label(),
+        agent1.guideline.margin_cm.top,
+        agent1.guideline.margin_cm.left,
+        agent1.guideline.margin_cm.bottom,
+        agent1.guideline.margin_cm.right,
+        agent1.quote.total_price_idr
+    );
+
     upsert_pending_permission(
         &mut tx,
         PermissionGateType::OrderQuote,
         "order",
         &order_id,
-        &format!("Quote & Panduan: {order_code} ({client_name})"),
-        &format!(
-            "Laporan {} ({}) • Margin {}-{}-{}-{} cm • Estimasi Rp {}",
-            report_type.label(),
-            package_type.label(),
-            agent1.guideline.margin_cm.top,
-            agent1.guideline.margin_cm.left,
-            agent1.guideline.margin_cm.bottom,
-            agent1.guideline.margin_cm.right,
-            agent1.quote.total_price_idr
-        ),
-        quote_payload,
+        &perm_title,
+        &perm_summary,
+        quote_payload.clone(),
         "agent:guideline-quote",
     )
     .await?;
 
     tx.commit().await?;
+
+    crate::telegram::spawn_notify_permission(
+        state.clone(),
+        PermissionGateType::OrderQuote,
+        "order".to_string(),
+        order_id.clone(),
+        perm_title,
+        perm_summary,
+        quote_payload,
+        "agent:guideline-quote".to_string(),
+    );
 
     fetch_order_detail(state, &order_id).await
 }
@@ -1881,22 +1895,25 @@ pub async fn run_extract_quote(
         );
     }
 
+    let perm_title = format!("Quote & Panduan: {} ({})", row.order_code, row.client_name);
+    let perm_summary = format!(
+        "Margin {}-{}-{}-{} cm • Estimasi Rp {} ({})",
+        agent1.guideline.margin_cm.top,
+        agent1.guideline.margin_cm.left,
+        agent1.guideline.margin_cm.bottom,
+        agent1.guideline.margin_cm.right,
+        agent1.quote.total_price_idr,
+        agent1.quote.urgency_level
+    );
+
     upsert_pending_permission(
         &mut tx,
         PermissionGateType::OrderQuote,
         "order",
         &id,
-        &format!("Quote & Panduan: {} ({})", row.order_code, row.client_name),
-        &format!(
-            "Margin {}-{}-{}-{} cm • Estimasi Rp {} ({})",
-            agent1.guideline.margin_cm.top,
-            agent1.guideline.margin_cm.left,
-            agent1.guideline.margin_cm.bottom,
-            agent1.guideline.margin_cm.right,
-            agent1.quote.total_price_idr,
-            agent1.quote.urgency_level
-        ),
-        quote_payload,
+        &perm_title,
+        &perm_summary,
+        quote_payload.clone(),
         "agent:guideline-quote",
     )
     .await?;
@@ -1913,6 +1930,17 @@ pub async fn run_extract_quote(
     .await?;
 
     tx.commit().await?;
+
+    crate::telegram::spawn_notify_permission(
+        state.clone(),
+        PermissionGateType::OrderQuote,
+        "order".to_string(),
+        id.clone(),
+        perm_title,
+        perm_summary,
+        quote_payload,
+        "agent:guideline-quote".to_string(),
+    );
 
     Ok(Json(fetch_order_detail(&state, &id).await?))
 }
@@ -1994,29 +2022,33 @@ pub async fn run_generate_outline(
     .execute(&mut *tx)
     .await?;
 
+    let perm_title = format!("Approval Outline: {} ({})", row.order_code, row.client_name);
+    let perm_summary = format!(
+        "{} bagian/BAB (termasuk {} Romawi) menunggu approval sebelum build .docx.",
+        outline.len(),
+        outline
+            .iter()
+            .filter(|c| c.numbering_type == "roman")
+            .count()
+    );
+    let perm_payload = json!({
+        "order_code": row.order_code,
+        "client_name": row.client_name,
+        "deadline_at": row.deadline_at,
+        "report_type": row.report_type,
+        "package_type": row.package_type,
+        "generated_docx_filename": row.generated_docx_filename,
+        "chapters": outline
+    });
+
     upsert_pending_permission(
         &mut tx,
         PermissionGateType::OrderOutline,
         "order",
         &id,
-        &format!("Approval Outline: {} ({})", row.order_code, row.client_name),
-        &format!(
-            "{} bagian/BAB (termasuk {} Romawi) menunggu approval sebelum build .docx.",
-            outline.len(),
-            outline
-                .iter()
-                .filter(|c| c.numbering_type == "roman")
-                .count()
-        ),
-        json!({
-            "order_code": row.order_code,
-            "client_name": row.client_name,
-            "deadline_at": row.deadline_at,
-            "report_type": row.report_type,
-            "package_type": row.package_type,
-            "generated_docx_filename": row.generated_docx_filename,
-            "chapters": outline
-        }),
+        &perm_title,
+        &perm_summary,
+        perm_payload.clone(),
         "agent:outline-builder",
     )
     .await?;
@@ -2033,6 +2065,17 @@ pub async fn run_generate_outline(
     .await?;
 
     tx.commit().await?;
+
+    crate::telegram::spawn_notify_permission(
+        state.clone(),
+        PermissionGateType::OrderOutline,
+        "order".to_string(),
+        id.clone(),
+        perm_title,
+        perm_summary,
+        perm_payload,
+        "agent:outline-builder".to_string(),
+    );
 
     Ok(Json(fetch_order_detail(&state, &id).await?))
 }
@@ -2303,27 +2346,30 @@ pub async fn run_order_qa(
     )
     .await?;
 
+    let perm_title = format!("QA Review: {} — Skor {}/100", row.order_code, qa.score);
+    let perm_payload = json!({
+        "order_code": row.order_code,
+        "client_name": row.client_name,
+        "deadline_at": row.deadline_at,
+        "report_type": row.report_type,
+        "package_type": row.package_type,
+        "generated_docx_filename": row.generated_docx_filename,
+        "score": qa.score,
+        "passed": qa.passed,
+        "typos_count": qa.typos.len(),
+        "consistency_issues": qa.term_consistency.len(),
+        "confirmation_markers": qa.confirmation_markers.len(),
+        "checklist": qa.checklist
+    });
+
     upsert_pending_permission(
         &mut tx,
         PermissionGateType::OrderQa,
         "order",
         &id,
-        &format!("QA Review: {} — Skor {}/100", row.order_code, qa.score),
+        &perm_title,
         &qa.summary,
-        json!({
-            "order_code": row.order_code,
-            "client_name": row.client_name,
-            "deadline_at": row.deadline_at,
-            "report_type": row.report_type,
-            "package_type": row.package_type,
-            "generated_docx_filename": row.generated_docx_filename,
-            "score": qa.score,
-            "passed": qa.passed,
-            "typos_count": qa.typos.len(),
-            "consistency_issues": qa.term_consistency.len(),
-            "confirmation_markers": qa.confirmation_markers.len(),
-            "checklist": qa.checklist
-        }),
+        perm_payload.clone(),
         "agent:qa-reviewer",
     )
     .await?;
@@ -2340,6 +2386,17 @@ pub async fn run_order_qa(
     .await?;
 
     tx.commit().await?;
+
+    crate::telegram::spawn_notify_permission(
+        state.clone(),
+        PermissionGateType::OrderQa,
+        "order".to_string(),
+        id.clone(),
+        perm_title,
+        qa.summary.clone(),
+        perm_payload,
+        "agent:qa-reviewer".to_string(),
+    );
 
     Ok(Json(fetch_order_detail(&state, &id).await?))
 }
@@ -2439,25 +2496,29 @@ pub async fn trigger_order_flywheel(
         .execute(&mut *tx)
         .await?;
 
+    let perm_title = format!("Studi Kasus Anonim: {}", res.title);
+    let perm_summary = format!(
+        "Ide {} dari order selesai (100% PII dibersihkan: {}).",
+        res.idea_type.as_str(),
+        res.anonymization_report.scrubbed_categories.join(", ")
+    );
+    let perm_payload = json!({
+        "idea_type": res.idea_type.as_str(),
+        "source_type": "order_flywheel",
+        "hook": res.hook,
+        "angle": res.angle,
+        "outline_points": res.outline_points,
+        "anonymization_report": res.anonymization_report
+    });
+
     upsert_pending_permission(
         &mut tx,
         PermissionGateType::ResearchIdea,
         "research_idea",
         &idea_id,
-        &format!("Studi Kasus Anonim: {}", res.title),
-        &format!(
-            "Ide {} dari order selesai (100% PII dibersihkan: {}).",
-            res.idea_type.as_str(),
-            res.anonymization_report.scrubbed_categories.join(", ")
-        ),
-        json!({
-            "idea_type": res.idea_type.as_str(),
-            "source_type": "order_flywheel",
-            "hook": res.hook,
-            "angle": res.angle,
-            "outline_points": res.outline_points,
-            "anonymization_report": res.anonymization_report
-        }),
+        &perm_title,
+        &perm_summary,
+        perm_payload.clone(),
         "agent:flywheel-anonymizer",
     )
     .await?;
@@ -2478,6 +2539,17 @@ pub async fn trigger_order_flywheel(
     .await?;
 
     tx.commit().await?;
+
+    crate::telegram::spawn_notify_permission(
+        state.clone(),
+        PermissionGateType::ResearchIdea,
+        "research_idea".to_string(),
+        idea_id.clone(),
+        perm_title,
+        perm_summary,
+        perm_payload,
+        "agent:flywheel-anonymizer".to_string(),
+    );
 
     Ok((
         StatusCode::CREATED,
@@ -2816,7 +2888,9 @@ pub async fn submit_worker_stage(
 
     let mut tx = state.pool.begin().await?;
 
-    match stage_norm.as_str() {
+    let pending_tg_alert: (PermissionGateType, String, String, serde_json::Value) = match stage_norm
+        .as_str()
+    {
         "quote" => {
             if !matches!(
                 current_status,
@@ -2899,7 +2973,7 @@ pub async fn submit_worker_stage(
                 &id,
                 &title,
                 &summary,
-                perm_payload,
+                perm_payload.clone(),
                 &created_by,
             )
             .await?;
@@ -2918,6 +2992,8 @@ pub async fn submit_worker_stage(
                 }),
             )
             .await?;
+
+            (PermissionGateType::OrderQuote, title, summary, perm_payload)
         }
         "outline" => {
             if current_status != OrderStatus::Quoted {
@@ -2962,6 +3038,18 @@ pub async fn submit_worker_stage(
                     )
                 });
 
+            let perm_payload = json!({
+                "order_code": row.order_code,
+                "client_name": row.client_name,
+                "deadline_at": row.deadline_at,
+                "report_type": row.report_type,
+                "package_type": row.package_type,
+                "generated_docx_filename": row.generated_docx_filename,
+                "chapter_count": outline.len(),
+                "outline": outline,
+                "submitted_by": actor_label
+            });
+
             upsert_pending_permission(
                 &mut tx,
                 PermissionGateType::OrderOutline,
@@ -2969,17 +3057,7 @@ pub async fn submit_worker_stage(
                 &id,
                 &title,
                 &summary,
-                json!({
-                    "order_code": row.order_code,
-                    "client_name": row.client_name,
-                    "deadline_at": row.deadline_at,
-                    "report_type": row.report_type,
-                    "package_type": row.package_type,
-                    "generated_docx_filename": row.generated_docx_filename,
-                    "chapter_count": outline.len(),
-                    "outline": outline,
-                    "submitted_by": actor_label
-                }),
+                perm_payload.clone(),
                 &created_by,
             )
             .await?;
@@ -2998,6 +3076,13 @@ pub async fn submit_worker_stage(
                 }),
             )
             .await?;
+
+            (
+                PermissionGateType::OrderOutline,
+                title,
+                summary,
+                perm_payload,
+            )
         }
         "qa" => {
             if current_status != OrderStatus::Drafting {
@@ -3102,6 +3187,23 @@ pub async fn submit_worker_stage(
                 .map(str::to_string)
                 .unwrap_or_else(|| qa_report.summary.clone());
 
+            let perm_payload = json!({
+                "order_code": row.order_code,
+                "client_name": row.client_name,
+                "deadline_at": row.deadline_at,
+                "report_type": row.report_type,
+                "package_type": row.package_type,
+                "generated_docx_filename": row.generated_docx_filename,
+                "score": qa_report.score,
+                "passed": qa_report.passed,
+                "build_version": build_version,
+                "confirmation_markers_count": qa_report.confirmation_markers.len(),
+                "missing_items_wa": payload.missing_items_wa,
+                "preview_urls": preview_urls,
+                "qa_report": qa_report,
+                "submitted_by": actor_label
+            });
+
             upsert_pending_permission(
                 &mut tx,
                 PermissionGateType::OrderQa,
@@ -3109,22 +3211,7 @@ pub async fn submit_worker_stage(
                 &id,
                 &title,
                 &summary,
-                json!({
-                    "order_code": row.order_code,
-                    "client_name": row.client_name,
-                    "deadline_at": row.deadline_at,
-                    "report_type": row.report_type,
-                    "package_type": row.package_type,
-                    "generated_docx_filename": row.generated_docx_filename,
-                    "score": qa_report.score,
-                    "passed": qa_report.passed,
-                    "build_version": build_version,
-                    "confirmation_markers_count": qa_report.confirmation_markers.len(),
-                    "missing_items_wa": payload.missing_items_wa,
-                    "preview_urls": preview_urls,
-                    "qa_report": qa_report,
-                    "submitted_by": actor_label
-                }),
+                perm_payload.clone(),
                 &created_by,
             )
             .await?;
@@ -3145,11 +3232,26 @@ pub async fn submit_worker_stage(
                 }),
             )
             .await?;
+
+            (PermissionGateType::OrderQa, title, summary, perm_payload)
         }
         _ => unreachable!(),
-    }
+    };
 
     tx.commit().await?;
+
+    let (gate_type, alert_title, alert_summary, alert_payload) = pending_tg_alert;
+    crate::telegram::spawn_notify_permission(
+        state.clone(),
+        gate_type,
+        "order".to_string(),
+        id.clone(),
+        alert_title,
+        alert_summary,
+        alert_payload,
+        created_by,
+    );
+
     Ok(Json(fetch_order_detail(&state, &id).await?))
 }
 

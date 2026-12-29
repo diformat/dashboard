@@ -54,6 +54,7 @@ async fn setup_app(
             weekday: "monday".to_string(),
             hour_utc: 1,
         },
+        telegram: Default::default(),
     });
 
     let pool = init_db(&config).await.unwrap();

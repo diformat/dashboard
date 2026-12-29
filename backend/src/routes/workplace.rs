@@ -246,6 +246,14 @@ pub async fn create_workplace_note(
     .fetch_one(&state.pool)
     .await?;
 
+    crate::telegram::spawn_notify_workplace_note(
+        state.clone(),
+        row.author_role.clone(),
+        row.author_label.clone(),
+        row.content.clone(),
+        row.created_by_type.clone(),
+    );
+
     Ok((StatusCode::CREATED, Json(row_to_dto(row))))
 }
 

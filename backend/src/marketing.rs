@@ -951,28 +951,45 @@ pub async fn generate_and_store_weekly_report(
     .execute(&mut *tx)
     .await?;
 
-    if req.notify_inbox.unwrap_or(true) {
+    let notify_inbox = req.notify_inbox.unwrap_or(true);
+    let perm_title = format!("Laporan Mingguan Marketing ({week_label})");
+    let perm_payload = json!({
+        "week_label": week_label,
+        "channel": channel,
+        "llm_used": analysis.llm_used,
+        "posts_published": metrics.posts_published,
+        "orders_incoming": metrics.orders_incoming,
+        "engagement_rate_pct": metrics.engagement_rate_pct
+    });
+
+    if notify_inbox {
         upsert_pending_permission(
             &mut tx,
             PermissionGateType::MarketingWeeklyReport,
             "marketing_report",
             &report_id,
-            &format!("Laporan Mingguan Marketing ({week_label})"),
+            &perm_title,
             &analysis.short_note,
-            json!({
-                "week_label": week_label,
-                "channel": channel,
-                "llm_used": analysis.llm_used,
-                "posts_published": metrics.posts_published,
-                "orders_incoming": metrics.orders_incoming,
-                "engagement_rate_pct": metrics.engagement_rate_pct
-            }),
+            perm_payload.clone(),
             actor_label,
         )
         .await?;
     }
 
     tx.commit().await?;
+
+    if notify_inbox {
+        crate::telegram::spawn_notify_permission(
+            state.clone(),
+            PermissionGateType::MarketingWeeklyReport,
+            "marketing_report".to_string(),
+            report_id.clone(),
+            perm_title,
+            analysis.short_note.clone(),
+            perm_payload,
+            actor_label.to_string(),
+        );
+    }
 
     let row: MarketingReportRow = sqlx::query_as(
         "SELECT id, week_label, period_start, period_end, channel, title, executive_summary, short_note, \

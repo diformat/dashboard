@@ -1,6 +1,6 @@
 [package]
 name = "diformat-dashboard"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2021"
 description = "Backend API for diformat.id operations, document production, and Instagram carousel dashboard"
 
@@ -42,3 +42,9 @@ tempfile = "3"
 lto = "thin"
 codegen-units = 1
 strip = true
+
+[profile.dev.package.argon2]
+opt-level = 2
+
+[profile.dev.package.blake2]
+opt-level = 2

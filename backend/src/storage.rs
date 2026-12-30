@@ -167,6 +167,8 @@ impl R2Storage {
         let base_path = parsed.path().trim_end_matches('/').to_string();
 
         let client = Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .timeout(std::time::Duration::from_secs(60))
             .build()
             .map_err(|e| AppError::Internal(format!("Failed to build HTTP client: {e}")))?;
 

@@ -1,11 +1,12 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { onDestroy, onMount } from 'svelte';
 	import { api } from '#lib/api.ts';
 	import {
 		copyToClipboard,
 		formatIdr,
 		formatRelativeTime,
 		formatShortDate,
+		fromLocalDatetimeInputValue,
 		isOrderInQaStage,
 		isOrderRawProductionStage,
 		ORDER_STATUS_META
@@ -20,9 +21,11 @@
 		ReportType
 	} from '#lib/types.ts';
 	import {
+		BookOpen,
 		CalendarClock,
 		FileCheck,
 		FileText,
+		Image as ImageIcon,
 		Plus,
 		Search,
 		Sparkles,
@@ -54,6 +57,9 @@
 	let newGuidelineFile = $state<File | null>(null);
 	let newPhotos = $state<File[]>([]);
 
+	let loadSeq = 0;
+	let searchTimer: ReturnType<typeof setTimeout> | null = null;
+
 	const workerStatusKeys: OrderStatus[] = ['intake_pending', 'quoted', 'outline_approval', 'drafting'];
 	const qaStatusKeys: OrderStatus[] = ['qa_review', 'ready_to_send', 'completed_acc'];
 
@@ -77,7 +83,43 @@
 		return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T17:00`;
 	}
 
+	function openCreateModal() {
+		newDeadlineLocal = defaultDeadline();
+		showCreateModal = true;
+	}
+
+	function scheduleSearchReload() {
+		if (searchTimer) clearTimeout(searchTimer);
+		searchTimer = setTimeout(() => {
+			searchTimer = null;
+			void loadData();
+		}, 250);
+	}
+
+	function handleAdminPhotosChange(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const incoming = input.files ? Array.from(input.files) : [];
+		if (incoming.length > 0) {
+			const seen = new Set(newPhotos.map((f) => `${f.name}:${f.size}:${f.lastModified}`));
+			const next = [...newPhotos];
+			for (const file of incoming) {
+				const key = `${file.name}:${file.size}:${file.lastModified}`;
+				if (!seen.has(key)) {
+					seen.add(key);
+					next.push(file);
+				}
+			}
+			newPhotos = next;
+		}
+		input.value = '';
+	}
+
+	function removeAdminPhotoAt(idx: number) {
+		newPhotos = newPhotos.filter((_, i) => i !== idx);
+	}
+
 	async function loadData() {
+		const seq = ++loadSeq;
 		loading = true;
 		try {
 			const [listRes, statsRes] = await Promise.all([
@@ -89,12 +131,16 @@
 				}),
 				api.ordersStats()
 			]);
+			if (seq !== loadSeq) return;
 			orders = listRes.items;
 			stats = statsRes;
 		} catch (err) {
+			if (seq !== loadSeq) return;
 			toast.error(err instanceof Error ? err.message : 'Gagal memuat daftar order');
 		} finally {
-			loading = false;
+			if (seq === loadSeq) {
+				loading = false;
+			}
 		}
 	}
 
@@ -111,6 +157,11 @@
 			toast.error('Nama klien dan WA wajib diisi');
 			return;
 		}
+		const deadlineIso = fromLocalDatetimeInputValue(newDeadlineLocal);
+		if (!deadlineIso) {
+			toast.error('Masukkan tanggal & jam deadline yang valid');
+			return;
+		}
 		creating = true;
 		try {
 			const fd = new FormData();
@@ -118,7 +169,7 @@
 			fd.set('client_wa', newClientWa.trim());
 			fd.set('report_type', newReportType);
 			fd.set('package_type', newPackageType);
-			fd.set('deadline_at', new Date(newDeadlineLocal).toISOString());
+			fd.set('deadline_at', deadlineIso);
 			fd.set('raw_notes', newRawNotes.trim());
 			fd.set('guideline_text', newGuidelineText.trim());
 			if (newRawDocx) fd.append('raw_docx', newRawDocx);
@@ -130,6 +181,7 @@
 			showCreateModal = false;
 			newClientName = '';
 			newClientWa = '';
+			newDeadlineLocal = defaultDeadline();
 			newRawNotes = '';
 			newGuidelineText = '';
 			newRawDocx = null;
@@ -160,6 +212,13 @@
 	onMount(() => {
 		loadData();
 	});
+
+	onDestroy(() => {
+		if (searchTimer) {
+			clearTimeout(searchTimer);
+			searchTimer = null;
+		}
+	});
 </script>
 
 <svelte:head>
@@ -189,7 +248,7 @@
 			<a href="/order" target="_blank" rel="noopener noreferrer" class="btn-ghost">
 				Buka Form Publik
 			</a>
-			<button type="button" onclick={() => (showCreateModal = true)} class="btn-cobalt">
+			<button type="button" onclick={openCreateModal} class="btn-cobalt">
 				<Plus class="h-4 w-4" />
 				Input Order
 			</button>
@@ -335,7 +394,7 @@
 				class="archival-input pl-9"
 				placeholder="Cari kode order, nama klien, atau catatan..."
 				bind:value={searchQuery}
-				oninput={() => loadData()}
+				oninput={scheduleSearchReload}
 			/>
 		</div>
 		<select class="archival-input sm:w-44" bind:value={reportFilter} onchange={() => loadData()}>
@@ -516,22 +575,85 @@
 					<textarea id="adm-guide" rows="3" class="archival-input" placeholder="Margin 4-4-3-3, A4, Times New Roman 12pt spasi 1.5..." bind:value={newGuidelineText}></textarea>
 				</div>
 
-				<div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
-					<label class="rounded-xl border border-dashed p-3 cursor-pointer" style="border-color: var(--border-strong);">
-						<span class="font-bold block" style="color: var(--ink-primary);">.docx mentah</span>
-						<span class="truncate block" style="color: var(--ink-muted);">{newRawDocx?.name ?? 'Pilih file...'}</span>
-						<input type="file" accept=".docx,.doc,.txt" class="hidden" onchange={(e) => (newRawDocx = (e.currentTarget as HTMLInputElement).files?.[0] ?? null)} />
-					</label>
-					<label class="rounded-xl border border-dashed p-3 cursor-pointer" style="border-color: var(--border-strong);">
-						<span class="font-bold block" style="color: var(--ink-primary);">Buku Panduan</span>
-						<span class="truncate block" style="color: var(--ink-muted);">{newGuidelineFile?.name ?? 'Pilih file...'}</span>
-						<input type="file" accept=".pdf,.docx,.txt,.md" class="hidden" onchange={(e) => (newGuidelineFile = (e.currentTarget as HTMLInputElement).files?.[0] ?? null)} />
-					</label>
-					<label class="rounded-xl border border-dashed p-3 cursor-pointer" style="border-color: var(--border-strong);">
-						<span class="font-bold block" style="color: var(--ink-primary);">Foto Kegiatan</span>
-						<span class="truncate block" style="color: var(--ink-muted);">{newPhotos.length > 0 ? `${newPhotos.length} foto` : 'Pilih foto...'}</span>
-						<input type="file" accept="image/*" multiple class="hidden" onchange={(e) => (newPhotos = Array.from((e.currentTarget as HTMLInputElement).files ?? []))} />
-					</label>
+				<div class="space-y-2.5 text-xs">
+					<!-- Domain 1: Dokumen Mentah -->
+					<div class="rounded-xl border p-3 space-y-1.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<div class="flex items-center gap-2 font-bold" style="color: var(--ink-primary);">
+								<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-[#2563EB]/12 text-[#2563EB]">
+									<FileText class="h-3.5 w-3.5" />
+								</span>
+								<span>Dokumen Mentah</span>
+								<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--ink-muted);">.docx / .txt / .md</span>
+							</div>
+							<label class="btn-ghost text-[11px] py-1 px-2.5 cursor-pointer">
+								{newRawDocx ? 'Ganti' : 'Pilih File'}
+								<input type="file" accept=".docx,.txt,.md" class="hidden" onchange={(e) => { const input = e.currentTarget as HTMLInputElement; const f = input.files?.[0]; if (f) newRawDocx = f; input.value = ''; }} />
+							</label>
+						</div>
+						{#if newRawDocx}
+							<div class="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1" style="border-color: var(--border-hairline); background-color: var(--bg-surface);">
+								<span class="font-semibold truncate" style="color: var(--ink-primary);">{newRawDocx.name}</span>
+								<button type="button" onclick={() => (newRawDocx = null)} class="p-0.5 rounded hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus dokumen mentah">
+									<X class="h-3.5 w-3.5" />
+								</button>
+							</div>
+						{/if}
+					</div>
+
+					<!-- Domain 2: Buku Panduan Format -->
+					<div class="rounded-xl border p-3 space-y-1.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<div class="flex items-center gap-2 font-bold" style="color: var(--ink-primary);">
+								<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-amber-500/15 text-amber-700 dark:text-amber-300">
+									<BookOpen class="h-3.5 w-3.5" />
+								</span>
+								<span>Buku Panduan Format</span>
+								<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--ink-muted);">.pdf / .docx / .txt / gambar</span>
+							</div>
+							<label class="btn-ghost text-[11px] py-1 px-2.5 cursor-pointer">
+								{newGuidelineFile ? 'Ganti' : 'Pilih Panduan'}
+								<input type="file" accept=".pdf,.docx,.txt,.md,image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.jfif" class="hidden" onchange={(e) => { const input = e.currentTarget as HTMLInputElement; const f = input.files?.[0]; if (f) newGuidelineFile = f; input.value = ''; }} />
+							</label>
+						</div>
+						{#if newGuidelineFile}
+							<div class="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1" style="border-color: var(--border-hairline); background-color: var(--bg-surface);">
+								<span class="font-semibold truncate" style="color: var(--ink-primary);">{newGuidelineFile.name}</span>
+								<button type="button" onclick={() => (newGuidelineFile = null)} class="p-0.5 rounded hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus buku panduan">
+									<X class="h-3.5 w-3.5" />
+								</button>
+							</div>
+						{/if}
+					</div>
+
+					<!-- Domain 3: Foto Kegiatan -->
+					<div class="rounded-xl border p-3 space-y-1.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<div class="flex items-center gap-2 font-bold" style="color: var(--ink-primary);">
+								<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+									<ImageIcon class="h-3.5 w-3.5" />
+								</span>
+								<span>Foto Kegiatan ({newPhotos.length})</span>
+								<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--ink-muted);">.png / .jpg / .webp / .jfif / .gif</span>
+							</div>
+							<label class="btn-ghost text-[11px] py-1 px-2.5 cursor-pointer">
+								Tambah Foto
+								<input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.jfif,.gif,.bmp,.avif" multiple class="hidden" onchange={handleAdminPhotosChange} />
+							</label>
+						</div>
+						{#if newPhotos.length > 0}
+							<div class="flex flex-wrap gap-1.5">
+								{#each newPhotos as pf, idx (`${pf.name}-${pf.size}-${pf.lastModified}`)}
+									<span class="inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold max-w-full" style="border-color: var(--border-hairline); background-color: var(--bg-surface); color: var(--ink-primary);">
+										<span class="truncate max-w-[160px]">{pf.name}</span>
+										<button type="button" onclick={() => removeAdminPhotoAt(idx)} class="hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus {pf.name}">
+											<X class="h-3 w-3" />
+										</button>
+									</span>
+								{/each}
+							</div>
+						{/if}
+					</div>
 				</div>
 
 				<div class="flex justify-end gap-2 pt-2">

@@ -1,4 +1,4 @@
-import { api, getStoredToken, setStoredToken } from '#lib/api.ts';
+import { ApiError, api, getStoredToken, setStoredToken } from '#lib/api.ts';
 import type { MeResponse } from '#lib/types.ts';
 
 class AuthStore {
@@ -7,8 +7,20 @@ class AuthStore {
 	loading = $state(true);
 	initialized = $state(false);
 
+	private initPromise: Promise<void> | null = null;
+
 	async init() {
 		if (this.initialized) return;
+		if (this.initPromise) return this.initPromise;
+		this.initPromise = this._doInit();
+		try {
+			await this.initPromise;
+		} finally {
+			this.initPromise = null;
+		}
+	}
+
+	private async _doInit() {
 		this.loading = true;
 		const existing = getStoredToken();
 		this.token = existing;
@@ -19,11 +31,17 @@ class AuthStore {
 			return;
 		}
 		try {
-			this.user = await api.me();
-		} catch {
-			setStoredToken(null);
-			this.token = null;
-			this.user = null;
+			const me = await api.me();
+			if (getStoredToken() === existing) {
+				this.user = me;
+			}
+		} catch (err) {
+			const isAuth401 = err instanceof ApiError && err.status === 401;
+			if (isAuth401 && getStoredToken() === existing) {
+				setStoredToken(null);
+				this.token = null;
+				this.user = null;
+			}
 		} finally {
 			this.loading = false;
 			this.initialized = true;

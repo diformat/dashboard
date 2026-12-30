@@ -971,6 +971,21 @@ pub async fn update_carousel(
         .map(|s| s.as_str().to_string())
         .unwrap_or_else(|| old_status.clone());
 
+    if old_status != new_status {
+        if matches!(new_status.as_str(), "publishing" | "published") {
+            return Err(AppError::BadRequest(format!(
+                "Status '{new_status}' cannot be set via PATCH; use the publish/claim endpoints."
+            )));
+        }
+        let non_admin_allowed = matches!(
+            (old_status.as_str(), new_status.as_str()),
+            ("draft", "in_review") | ("failed", "in_review")
+        );
+        if !non_admin_allowed {
+            principal.require_admin()?;
+        }
+    }
+
     let scheduled_at = match payload.scheduled_at {
         Some(Some(raw)) if !raw.trim().is_empty() => Some(normalize_rfc3339(&raw, "scheduled_at")?),
         Some(_) => None,
@@ -1131,10 +1146,16 @@ pub async fn delete_carousel(
         state.storage.delete_object(&key).await?;
     }
 
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("DELETE FROM permission_requests WHERE entity_type = 'carousel' AND entity_id = ?")
+        .bind(&id)
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("DELETE FROM carousels WHERE id = ?")
         .bind(&id)
-        .execute(&state.pool)
+        .execute(&mut *tx)
         .await?;
+    tx.commit().await?;
 
     Ok(StatusCode::NO_CONTENT)
 }
@@ -1706,10 +1727,9 @@ pub async fn claim_next_carousel(
     let locked_until = (now_dt + Duration::seconds(lease_secs)).to_rfc3339();
     let (actor_type, actor_id, actor_label) = principal.actor_tuple();
 
-    let mut conn = state.pool.acquire().await?;
-    sqlx::query("BEGIN IMMEDIATE").execute(&mut *conn).await?;
+    let mut tx = state.pool.begin_with("BEGIN IMMEDIATE").await?;
 
-    let pick_result: Result<Option<(String,)>, sqlx::Error> = if only_due {
+    let pick_result: Option<(String,)> = if only_due {
         sqlx::query_as(
             "SELECT id FROM carousels \
              WHERE (status = 'ready' OR (status = 'publishing' AND locked_until <= ?)) \
@@ -1718,8 +1738,8 @@ pub async fn claim_next_carousel(
         )
         .bind(&now)
         .bind(&now)
-        .fetch_optional(&mut *conn)
-        .await
+        .fetch_optional(&mut *tx)
+        .await?
     } else {
         sqlx::query_as(
             "SELECT id FROM carousels \
@@ -1727,22 +1747,16 @@ pub async fn claim_next_carousel(
              ORDER BY COALESCE(scheduled_at, created_at) ASC LIMIT 1",
         )
         .bind(&now)
-        .fetch_optional(&mut *conn)
-        .await
+        .fetch_optional(&mut *tx)
+        .await?
     };
 
-    let Some((carousel_id,)) = (match pick_result {
-        Ok(v) => v,
-        Err(err) => {
-            let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-            return Err(err.into());
-        }
-    }) else {
-        sqlx::query("COMMIT").execute(&mut *conn).await?;
+    let Some((carousel_id,)) = pick_result else {
+        tx.commit().await?;
         return Ok(StatusCode::NO_CONTENT.into_response());
     };
 
-    let update_res = sqlx::query(
+    sqlx::query(
         "UPDATE carousels SET status = 'publishing', locked_by = ?, locked_until = ?, updated_at = ? \
          WHERE id = ? AND (status = 'ready' OR (status = 'publishing' AND locked_until <= ?))",
     )
@@ -1751,16 +1765,11 @@ pub async fn claim_next_carousel(
     .bind(&now)
     .bind(&carousel_id)
     .bind(&now)
-    .execute(&mut *conn)
-    .await;
+    .execute(&mut *tx)
+    .await?;
 
-    if let Err(err) = update_res {
-        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-        return Err(err.into());
-    }
-
-    if let Err(err) = record_activity(
-        &mut *conn,
+    record_activity(
+        &mut *tx,
         &carousel_id,
         actor_type,
         &actor_id,
@@ -1768,14 +1777,9 @@ pub async fn claim_next_carousel(
         "claimed",
         json!({ "locked_until": locked_until, "lease_seconds": lease_secs }),
     )
-    .await
-    {
-        let _ = sqlx::query("ROLLBACK").execute(&mut *conn).await;
-        return Err(err);
-    }
+    .await?;
 
-    sqlx::query("COMMIT").execute(&mut *conn).await?;
-    drop(conn);
+    tx.commit().await?;
 
     let detail = fetch_carousel_detail(&state, &carousel_id).await?;
     Ok((StatusCode::OK, Json(detail)).into_response())

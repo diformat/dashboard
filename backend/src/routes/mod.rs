@@ -50,23 +50,41 @@ async fn serve_local_media(
     let bytes = local.read_object(&key).await?;
     let content_type = match key.rsplit('.').next().map(str::to_lowercase).as_deref() {
         Some("png") => "image/png",
-        Some("jpg") | Some("jpeg") => "image/jpeg",
+        Some("jpg") | Some("jpeg") | Some("jfif") => "image/jpeg",
         Some("webp") => "image/webp",
+        Some("gif") => "image/gif",
+        Some("bmp") => "image/bmp",
+        Some("avif") => "image/avif",
         Some("docx") => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
         Some("pdf") => "application/pdf",
         Some("txt") | Some("md") => "text/plain; charset=utf-8",
         _ => "application/octet-stream",
     };
 
-    Ok((
-        StatusCode::OK,
-        [
-            (header::CONTENT_TYPE, content_type),
-            (header::CACHE_CONTROL, "public, max-age=31536000, immutable"),
-        ],
-        bytes,
-    )
-        .into_response())
+    let cache_control = if key.starts_with("orders/") {
+        "private, max-age=3600"
+    } else {
+        "public, max-age=31536000, immutable"
+    };
+
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static(cache_control),
+    );
+    if !content_type.starts_with("image/") {
+        headers.insert(
+            header::CONTENT_DISPOSITION,
+            HeaderValue::from_static("attachment"),
+        );
+    }
+
+    Ok((StatusCode::OK, headers, bytes).into_response())
 }
 
 pub fn build_router(state: AppState) -> Router {

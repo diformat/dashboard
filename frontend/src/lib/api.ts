@@ -111,10 +111,20 @@ export function setStoredToken(token: string | null) {
 	}
 }
 
+function handleUnauthorized() {
+	if (typeof window === 'undefined') return;
+	setStoredToken(null);
+	const p = window.location.pathname;
+	if (!p.startsWith('/login') && p !== '/order' && !p.startsWith('/order/')) {
+		window.location.assign('/login');
+	}
+}
+
 async function request<T>(
 	path: string,
 	options: RequestInit = {},
-	requireAuth = true
+	requireAuth = true,
+	redirectOn401 = true
 ): Promise<T> {
 	const base = getApiBaseUrl();
 	const headers = new Headers(options.headers);
@@ -135,12 +145,8 @@ async function request<T>(
 		headers
 	});
 
-	if (response.status === 401 && requireAuth && typeof window !== 'undefined') {
-		setStoredToken(null);
-		const p = window.location.pathname;
-		if (!p.startsWith('/login') && p !== '/order' && !p.startsWith('/order/')) {
-			window.location.assign('/login');
-		}
+	if (response.status === 401 && requireAuth && redirectOn401) {
+		handleUnauthorized();
 	}
 
 	if (response.status === 204) {
@@ -149,11 +155,13 @@ async function request<T>(
 
 	const text = await response.text();
 	let data: unknown = null;
+	let jsonParseFailed = false;
 	if (text) {
 		try {
 			data = JSON.parse(text);
 		} catch {
 			data = null;
+			jsonParseFailed = true;
 		}
 	}
 
@@ -163,6 +171,14 @@ async function request<T>(
 			response.status,
 			errObj?.code ?? 'http_error',
 			errObj?.message ?? `Request failed (${response.status})`
+		);
+	}
+
+	if (jsonParseFailed) {
+		throw new ApiError(
+			response.status,
+			'invalid_json',
+			'Respons server bukan JSON yang valid'
 		);
 	}
 
@@ -190,10 +206,15 @@ export const api = {
 	me: () => request<MeResponse>('/api/v1/auth/me'),
 
 	changePassword: (current_password: string, new_password: string) =>
-		request<{ message: string }>('/api/v1/auth/change-password', {
-			method: 'POST',
-			body: JSON.stringify({ current_password, new_password })
-		}),
+		request<{ message: string }>(
+			'/api/v1/auth/change-password',
+			{
+				method: 'POST',
+				body: JSON.stringify({ current_password, new_password })
+			},
+			true,
+			false
+		),
 
 	stats: () => request<StatsResponse>('/api/v1/stats'),
 
@@ -399,6 +420,9 @@ export const api = {
 			headers.set('Authorization', `Bearer ${token}`);
 		}
 		const response = await fetch(`${base}/api/v1/orders/${id}/docx`, { headers });
+		if (response.status === 401) {
+			handleUnauthorized();
+		}
 		if (!response.ok) {
 			const text = await response.text();
 			let msg = `Download gagal (${response.status})`;
@@ -431,6 +455,9 @@ export const api = {
 			`${base}/api/v1/orders/${orderId}/revisions/${revisionId}/docx`,
 			{ headers }
 		);
+		if (response.status === 401) {
+			handleUnauthorized();
+		}
 		if (!response.ok) {
 			const text = await response.text();
 			let msg = `Download gagal (${response.status})`;
@@ -517,6 +544,9 @@ export const api = {
 		const response = await fetch(`${base}/api/v1/carousels/${carouselId}/slides/${slideId}/raw`, {
 			headers
 		});
+		if (response.status === 401) {
+			handleUnauthorized();
+		}
 		if (!response.ok) {
 			throw new ApiError(
 				response.status,

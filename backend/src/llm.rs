@@ -100,25 +100,50 @@ pub async fn complete_json<T: DeserializeOwned>(
 
 pub fn strip_markdown_json_fence(raw: &str) -> &str {
     let trimmed = raw.trim();
-    if let Some(after_start) = trimmed.strip_prefix("```json") {
-        if let Some(inner) = after_start.strip_suffix("```") {
-            return inner.trim();
+    if let Some(fence_start) = trimmed
+        .find("```json")
+        .map(|i| i + "```json".len())
+        .or_else(|| {
+            trimmed.find("```").map(|i| {
+                let after = &trimmed[i + 3..];
+                if let Some(nl) = after.find('\n') {
+                    i + 3 + nl + 1
+                } else {
+                    i + 3
+                }
+            })
+        })
+    {
+        if let Some(rel_end) = trimmed[fence_start..].find("```") {
+            return trimmed[fence_start..fence_start + rel_end].trim();
         }
     }
-    if let Some(after_start) = trimmed.strip_prefix("```") {
-        if let Some(inner) = after_start.strip_suffix("```") {
-            return inner.trim();
+
+    let obj_start = trimmed.find('{');
+    let arr_start = trimmed.find('[');
+    match (obj_start, arr_start) {
+        (Some(os), Some(as_)) if as_ < os => {
+            if let Some(end) = trimmed.rfind(']') {
+                if end >= as_ {
+                    return &trimmed[as_..=end];
+                }
+            }
         }
-    }
-    if let (Some(start), Some(end)) = (trimmed.find('{'), trimmed.rfind('}')) {
-        if end >= start {
-            return &trimmed[start..=end];
+        (Some(os), _) => {
+            if let Some(end) = trimmed.rfind('}') {
+                if end >= os {
+                    return &trimmed[os..=end];
+                }
+            }
         }
-    }
-    if let (Some(start), Some(end)) = (trimmed.find('['), trimmed.rfind(']')) {
-        if end >= start {
-            return &trimmed[start..=end];
+        (None, Some(as_)) => {
+            if let Some(end) = trimmed.rfind(']') {
+                if end >= as_ {
+                    return &trimmed[as_..=end];
+                }
+            }
         }
+        (None, None) => {}
     }
     trimmed
 }
@@ -136,6 +161,20 @@ mod tests {
         assert_eq!(
             strip_markdown_json_fence("Berikut JSON-nya:\n{\"a\":1}\nSelesai."),
             "{\"a\":1}"
+        );
+    }
+
+    #[test]
+    fn test_strip_fence_preamble_and_arrays() {
+        assert_eq!(
+            strip_markdown_json_fence(
+                "Hasil analisis:\n```json\n[{\"id\":1},{\"id\":2}]\n```\nTerima kasih."
+            ),
+            "[{\"id\":1},{\"id\":2}]"
+        );
+        assert_eq!(
+            strip_markdown_json_fence("Ini daftar bab [{\"title\":\"BAB I\"}] selesai."),
+            "[{\"title\":\"BAB I\"}]"
         );
     }
 }

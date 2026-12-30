@@ -2,7 +2,7 @@ use axum::{extract::State, http::HeaderMap, Json};
 use chrono::Utc;
 
 use crate::{
-    auth::{create_admin_jwt, hash_password, verify_password, Principal},
+    auth::{create_admin_jwt, hash_password_async, verify_password_async, Principal},
     error::AppError,
     models::{ChangePasswordRequest, LoginRequest, LoginResponse, MeResponse, MessageResponse},
     AppState,
@@ -48,7 +48,7 @@ pub async fn login(
     let (user_id, username, password_hash) =
         row.ok_or_else(|| AppError::Unauthorized("Invalid username or password".to_string()))?;
 
-    if !verify_password(&payload.password, &password_hash) {
+    if !verify_password_async(payload.password, password_hash).await {
         return Err(AppError::Unauthorized(
             "Invalid username or password".to_string(),
         ));
@@ -129,13 +129,13 @@ pub async fn change_password(
             .fetch_one(&state.pool)
             .await?;
 
-    if !verify_password(&payload.current_password, &current_hash) {
+    if !verify_password_async(payload.current_password, current_hash).await {
         return Err(AppError::Unauthorized(
             "Current password is incorrect".to_string(),
         ));
     }
 
-    let new_hash = hash_password(&payload.new_password)?;
+    let new_hash = hash_password_async(payload.new_password).await?;
     let now = Utc::now().to_rfc3339();
 
     sqlx::query("UPDATE admin_users SET password_hash = ?, updated_at = ? WHERE id = ?")

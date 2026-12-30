@@ -109,7 +109,7 @@
 		try {
 			await api.deleteResearchIdea(idea.id);
 			toast.success('Kartu ide dihapus');
-			await loadIdeas();
+			await Promise.all([loadIdeas(), inbox.refresh()]);
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : 'Gagal menghapus ide');
 		} finally {

@@ -31,7 +31,7 @@
 		'marketing:read': false,
 		'marketing:write': false
 	});
-	let expiresInDays = $state('');
+	let expiresInDays = $state<string | number | null>('');
 
 	let newlyCreatedKey = $state<string | null>(null);
 	let copiedNewKey = $state(false);
@@ -139,11 +139,12 @@ curl -sS -X POST "${apiBase}/api/v1/marketing/reports/generate" \\
 
 		creating = true;
 		try {
-			const days = expiresInDays.trim() ? Number(expiresInDays.trim()) : null;
+			const rawExpiry = String(expiresInDays ?? '').trim();
+			const days = rawExpiry ? Number(rawExpiry) : null;
 			const res = await api.createApiKey({
 				name: keyName.trim(),
 				scopes,
-				expires_in_days: days && days > 0 ? days : null
+				expires_in_days: days && Number.isFinite(days) && days > 0 ? days : null
 			});
 			newlyCreatedKey = res.raw_key;
 			copiedNewKey = false;

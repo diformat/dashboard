@@ -761,8 +761,10 @@ pub async fn instagram_oauth_callback(
     };
 
     let now = Utc::now().to_rfc3339();
+    // Single-use atomic state consumption BEFORE exchanging the authorization code
     let stored: Option<(String, String, String)> = match sqlx::query_as(
-        "SELECT admin_user_id, return_url, expires_at FROM instagram_oauth_states WHERE state = ?",
+        "DELETE FROM instagram_oauth_states WHERE state = ? \
+         RETURNING admin_user_id, return_url, expires_at",
     )
     .bind(csrf_state)
     .fetch_optional(&state.pool)
@@ -770,7 +772,7 @@ pub async fn instagram_oauth_callback(
     {
         Ok(v) => v,
         Err(err) => {
-            tracing::error!(error = %err, "Failed looking up OAuth state");
+            tracing::error!(error = %err, "Failed consuming OAuth state");
             return build_callback_redirect(
                 &fallback_return,
                 "error",
@@ -786,12 +788,6 @@ pub async fn instagram_oauth_callback(
             "State OAuth tidak valid atau sudah digunakan.",
         );
     };
-
-    // Single-use state consumption BEFORE exchanging the authorization code
-    let _ = sqlx::query("DELETE FROM instagram_oauth_states WHERE state = ?")
-        .bind(csrf_state)
-        .execute(&state.pool)
-        .await;
 
     if expires_at <= now {
         return build_callback_redirect(
@@ -1329,13 +1325,15 @@ pub async fn publish_carousel_now(
     let locked_until = (now_dt + Duration::seconds(lease_secs)).to_rfc3339();
     let (actor_type, actor_id, actor_label) = principal.actor_tuple();
 
+    let lock_token = format!("{actor_label} (unified_login:{})", Uuid::now_v7());
+
     // Acquire atomic lock from ready, failed, or expired publishing lease.
     let mut tx = state.pool.begin().await?;
     let lock_res = sqlx::query(
         "UPDATE carousels SET status = 'publishing', locked_by = ?, locked_until = ?, last_error = NULL, updated_at = ? \
          WHERE id = ? AND (status IN ('ready', 'failed') OR (status = 'publishing' AND locked_until <= ?))",
     )
-    .bind(format!("{actor_label} (unified_login)"))
+    .bind(&lock_token)
     .bind(&locked_until)
     .bind(&now)
     .bind(&id)
@@ -1376,6 +1374,7 @@ pub async fn publish_carousel_now(
         let bg_id = id.clone();
         let bg_actor_id = actor_id;
         let bg_actor_label = actor_label;
+        let bg_lock_token = lock_token;
 
         tokio::spawn(async move {
             let outcome = publish_to_instagram(
@@ -1389,6 +1388,7 @@ pub async fn publish_carousel_now(
             if let Err(db_err) = finalize_instagram_publish(
                 &bg_state,
                 &bg_id,
+                &bg_lock_token,
                 &bg_conn_id,
                 &bg_ig_account_id,
                 actor_type,
@@ -1421,6 +1421,7 @@ pub async fn publish_carousel_now(
     finalize_instagram_publish(
         &state,
         &id,
+        &lock_token,
         &active_conn.id,
         &active_conn.ig_account_id,
         actor_type,
@@ -1443,6 +1444,7 @@ pub async fn publish_carousel_now(
 async fn finalize_instagram_publish(
     state: &AppState,
     carousel_id: &str,
+    lock_token: &str,
     connection_id: &str,
     ig_account_id: &str,
     actor_type: &str,
@@ -1454,18 +1456,24 @@ async fn finalize_instagram_publish(
         Ok(published) => {
             let done_at = Utc::now().to_rfc3339();
             let mut tx = state.pool.begin().await?;
-            sqlx::query(
+            let res = sqlx::query(
                 "UPDATE carousels SET status = 'published', ig_post_id = ?, ig_permalink = ?, \
                  locked_by = NULL, locked_until = NULL, last_error = NULL, published_at = ?, updated_at = ? \
-                 WHERE id = ?",
+                 WHERE id = ? AND status = 'publishing' AND locked_by = ?",
             )
             .bind(&published.ig_media_id)
             .bind(&published.permalink)
             .bind(&done_at)
             .bind(&done_at)
             .bind(carousel_id)
+            .bind(lock_token)
             .execute(&mut *tx)
             .await?;
+
+            if res.rows_affected() == 0 {
+                tracing::warn!(carousel_id = %carousel_id, "Skipping stale IG publish success finalizer (lock superseded)");
+                return Ok(());
+            }
 
             record_activity(
                 &mut *tx,
@@ -1503,15 +1511,21 @@ async fn finalize_instagram_publish(
             }
 
             let mut tx = state.pool.begin().await?;
-            sqlx::query(
+            let res = sqlx::query(
                 "UPDATE carousels SET status = 'failed', last_error = ?, locked_by = NULL, locked_until = NULL, updated_at = ? \
-                 WHERE id = ?",
+                 WHERE id = ? AND status = 'publishing' AND locked_by = ?",
             )
             .bind(&err_msg)
             .bind(&fail_at)
             .bind(carousel_id)
+            .bind(lock_token)
             .execute(&mut *tx)
             .await?;
+
+            if res.rows_affected() == 0 {
+                tracing::warn!(carousel_id = %carousel_id, "Skipping stale IG publish failure finalizer (lock superseded)");
+                return Ok(());
+            }
 
             record_activity(
                 &mut *tx,
@@ -1567,7 +1581,10 @@ pub async fn verify_meta_webhook(
     let token = params.get("hub.verify_token").map(String::as_str);
     let challenge = params.get("hub.challenge").cloned().unwrap_or_default();
 
-    if mode == Some("subscribe") && token == Some(expected) {
+    let token_ok = token
+        .map(|t| crate::instagram::constant_time_eq(t.as_bytes(), expected.as_bytes()))
+        .unwrap_or(false);
+    if mode == Some("subscribe") && token_ok {
         Ok((StatusCode::OK, challenge).into_response())
     } else {
         Err(AppError::Forbidden(

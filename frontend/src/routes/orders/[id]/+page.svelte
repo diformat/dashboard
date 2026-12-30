@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { api } from '#lib/api.ts';
@@ -18,6 +17,7 @@
 	import type { OrderActivity, OrderDetail, OrderRevision, OrderStatus } from '#lib/types.ts';
 	import {
 		ArrowLeft,
+		BookOpen,
 		CheckCircle2,
 		ChevronDown,
 		ChevronUp,
@@ -27,6 +27,7 @@
 		FileCheck2,
 		FileText,
 		History,
+		Image as ImageIcon,
 		Inbox,
 		Lock,
 		MessageSquare,
@@ -59,14 +60,23 @@
 	let stateReason = $state('');
 	let archiveSnapshot = $state(true);
 
-	// Executive Client File Manager
-	let showAddFiles = $state(false);
-	let addFileKind = $state<'raw_docx' | 'guideline' | 'photo'>('photo');
-	let addFilesSelected = $state<File[]>([]);
+	// Executive Client File Manager (separated by domain)
+	type ClientFileKind = 'photo' | 'raw_docx' | 'guideline';
+	let showAddPhoto = $state(false);
+	let addPhotoSelected = $state<File[]>([]);
+	let showAddDocx = $state(false);
+	let addDocxSelected = $state<File[]>([]);
+	let showAddGuideline = $state(false);
+	let addGuidelineSelected = $state<File[]>([]);
 	let confirmDeleteFileId = $state<string | null>(null);
 	let replacingFileId = $state<string | null>(null);
 	let replacingFileKind = $state<string>('photo');
 	let replaceInputEl = $state<HTMLInputElement | null>(null);
+
+	// Editable WA Draft
+	let editingWaDraft = $state(false);
+	let editWaDraftText = $state('');
+	let copiedOutlineWa = $state(false);
 
 	// Editable Source of Truth (raw_notes & guideline_text)
 	let editingSource = $state(false);
@@ -92,7 +102,9 @@
 			!['intake_pending', 'quoted', 'outline_approval'].includes(order.status) &&
 			order.outline !== null
 	);
-	const clientFiles = $derived((order?.files ?? []).filter((f) => f.file_kind !== 'qa_preview'));
+	const photoFiles = $derived((order?.files ?? []).filter((f) => f.file_kind === 'photo'));
+	const rawDocxFiles = $derived((order?.files ?? []).filter((f) => f.file_kind === 'raw_docx'));
+	const guidelineFiles = $derived((order?.files ?? []).filter((f) => f.file_kind === 'guideline'));
 	const qaPreviewFiles = $derived((order?.files ?? []).filter((f) => f.file_kind === 'qa_preview'));
 	const orderRevisions = $derived(order?.revisions ?? []);
 	const pendingPermissions = $derived(order?.pending_permissions ?? []);
@@ -103,11 +115,181 @@
 	const isModalRollback = $derived(
 		order !== null && pipelineSteps.indexOf(targetStatus) < pipelineSteps.indexOf(order.status)
 	);
+
+	function normKey(s: string): string {
+		return s
+			.toLowerCase()
+			.replace(/[^a-z0-9\s]/g, '')
+			.replace(/\s+/g, ' ')
+			.trim();
+	}
+
+	function coreText(s: string): string {
+		const idx = s.lastIndexOf(': ');
+		return (idx >= 0 ? s.slice(idx + 2) : s).trim();
+	}
+
+	function mergeUniqueItems(primary: string[], extra: string[]): string[] {
+		const out: string[] = [];
+		const keys: string[] = [];
+		for (const raw of [...primary, ...extra]) {
+			const trimmed = raw.trim();
+			if (!trimmed) continue;
+			const key = normKey(trimmed);
+			const cKey = normKey(coreText(trimmed));
+			if (!key) continue;
+			const dup = keys.some(
+				(e) =>
+					e === key ||
+					(cKey.length >= 12 && e.includes(cKey)) ||
+					(e.length >= 12 && key.includes(e))
+			);
+			if (!dup) {
+				keys.push(key);
+				out.push(trimmed);
+			}
+		}
+		return out;
+	}
+
+	const falseCompleteRegex =
+		/(?:udah|sudah)\s+lengkap|bahan utama lengkap|semua bahan lengkap|semua data lengkap|tidak ada bahan yang kurang|nggak ada yang kurang/i;
+	const conditionalCompleteRegex =
+		/\b(?:kalau|jika|bila|apabila|agar|supaya|biar|setelah|begitu|sebelum)\b[^.!?\n]*(?:(?:udah|sudah)\s+lengkap|bahan utama lengkap|semua bahan lengkap|semua data lengkap)/i;
+
+	function lineHasFalseCompleteClaim(line: string): boolean {
+		if (!falseCompleteRegex.test(line)) return false;
+		const clauses = line.split(/(?<=[.!?])\s+/);
+		return clauses.some(
+			(clause) => falseCompleteRegex.test(clause) && !conditionalCompleteRegex.test(clause)
+		);
+	}
+
+	function textHasFalseCompleteClaim(text: string): boolean {
+		return text.split('\n').some(lineHasFalseCompleteClaim);
+	}
+
+	const outlineConfirmationItems = $derived.by(() => {
+		const chapters = order?.outline ?? [];
+		const raw: string[] = [];
+		for (const ch of chapters) {
+			for (const sub of ch.subsections ?? []) {
+				const prefix = (sub.title?.trim() || ch.title?.trim() || '').trim();
+				for (const item of sub.needs_confirmation_items ?? []) {
+					const cleaned = item.trim();
+					if (!cleaned) continue;
+					if (prefix && !cleaned.toLowerCase().includes(prefix.toLowerCase())) {
+						raw.push(`${prefix}: ${cleaned}`);
+					} else {
+						raw.push(cleaned);
+					}
+				}
+			}
+		}
+		return mergeUniqueItems(raw, []);
+	});
+
+	const allPendingClientItems = $derived(
+		mergeUniqueItems(order?.extracted_guideline?.missing_materials ?? [], outlineConfirmationItems)
+	);
+
+	const waDraftHasFalseComplete = $derived(
+		allPendingClientItems.length > 0 &&
+			Boolean(order?.wa_reply_draft) &&
+			textHasFalseCompleteClaim(order!.wa_reply_draft!)
+	);
+
+	const waDraftAlreadyHasOutlineSyncOrTruncation = $derived.by(() => {
+		const draft = order?.wa_reply_draft ?? '';
+		if (!draft) return false;
+		return (
+			draft.includes('Tambahan data yang masih perlu dikonfirmasi (dari Outline):') ||
+			/poin(?:\s+konfirmasi)?\s+lainnya/i.test(draft)
+		);
+	});
+
+	const uncoveredOutlineItems = $derived.by(() => {
+		const draft = order?.wa_reply_draft ?? '';
+		if (!draft || outlineConfirmationItems.length === 0 || waDraftAlreadyHasOutlineSyncOrTruncation) {
+			return [];
+		}
+		const draftNorm = normKey(draft);
+		return outlineConfirmationItems.filter((item) => {
+			const cKey = normKey(coreText(item));
+			const check = cKey.length >= 10 ? cKey : normKey(item);
+			return !draftNorm.includes(check);
+		});
+	});
+
+	const waDraftMissingOutlineItems = $derived(
+		!waDraftHasFalseComplete && uncoveredOutlineItems.length > 0
+	);
+
+	function formatWaBullets(items: string[], maxItems = 10): string {
+		const lines = items.slice(0, maxItems).map((m) => `- ${m}`);
+		if (items.length > maxItems) {
+			lines.push(`- ...dan ${items.length - maxItems} poin konfirmasi lainnya`);
+		}
+		return lines.join('\n');
+	}
+
+	const effectiveWaReplyDraft = $derived.by(() => {
+		const raw = order?.wa_reply_draft ?? '';
+		if (!raw) return '';
+		if (waDraftHasFalseComplete) {
+			const kept = raw
+				.split('\n')
+				.filter((line) => !lineHasFalseCompleteClaim(line))
+				.join('\n')
+				.trim();
+			const block = `Biar hasilnya makin presisi & nggak ada bagian yang masih kosong, boleh bantu kirim/konfirmasi data berikut ya:\n${formatWaBullets(allPendingClientItems, 10)}`;
+			if (!kept) return block;
+			const gasIdx = kept.indexOf('Kalau udah cocok');
+			if (gasIdx > 0) {
+				return `${kept.slice(0, gasIdx).trim()}\n\n${block}\n\n${kept.slice(gasIdx).trim()}`;
+			}
+			return `${kept}\n\n${block}`;
+		}
+		if (waDraftMissingOutlineItems) {
+			return `${raw.trim()}\n\nTambahan data yang masih perlu dikonfirmasi (dari Outline):\n${formatWaBullets(uncoveredOutlineItems, 10)}`;
+		}
+		return raw;
+	});
+
+	const outlineMissingItemsWa = $derived.by(() => {
+		const perm = order?.pending_permissions?.find((p) => p.gate_type === 'order_outline');
+		const workerWa = perm?.payload?.missing_items_wa;
+		if (typeof workerWa === 'string' && workerWa.trim().length > 0) return workerWa;
+		if (!order || outlineConfirmationItems.length === 0) return null;
+		const numbered = outlineConfirmationItems.slice(0, 15).map((item, i) => `${i + 1}. ${item}`);
+		const tail =
+			outlineConfirmationItems.length > 15
+				? `\n...dan ${outlineConfirmationItems.length - 15} poin lainnya.`
+				: '';
+		return `Halo kak ${order.client_name}! Update order ${order.order_code} (Outline BAB) — biar dokumen nggak ada bagian kosong/tanda kuning, boleh bantu konfirmasi poin berikut ya:\n${numbered.join('\n')}${tail}\n\nBales langsung di sini aja ya kak, nanti langsung kita masukin ke dokumen!`;
+	});
+
 	const qaMissingItemsWa = $derived.by(() => {
 		const perm = order?.pending_permissions?.find((p) => p.gate_type === 'order_qa');
 		const raw = perm?.payload?.missing_items_wa;
-		return typeof raw === 'string' && raw.trim().length > 0 ? raw : null;
+		if (typeof raw === 'string' && raw.trim().length > 0) return raw;
+		const markers = order?.qa_report?.confirmation_markers ?? [];
+		if (!order || markers.length === 0) return null;
+		const cleaned = mergeUniqueItems(
+			markers.map((m) => {
+				let body = m.issue.trim();
+				body = body.replace(/^\[PERLU KONFIRMASI KLIEN:?\s*/i, '').replace(/\]$/, '').trim();
+				const loc = m.location.trim();
+				return loc && !body.toLowerCase().includes(loc.toLowerCase()) ? `${loc}: ${body}` : body;
+			}),
+			[]
+		);
+		if (cleaned.length === 0) return null;
+		const numbered = cleaned.slice(0, 15).map((item, i) => `${i + 1}. ${item}`);
+		const tail = cleaned.length > 15 ? `\n...dan ${cleaned.length - 15} poin lainnya.` : '';
+		return `Halo kak ${order.client_name}! Update order ${order.order_code} (Audit QA Dokumen) — biar dokumen nggak ada bagian kosong/tanda kuning, boleh bantu konfirmasi poin berikut ya:\n${numbered.join('\n')}${tail}\n\nBales langsung di sini aja ya kak, nanti langsung kita masukin ke dokumen!`;
 	});
+
 	const draftMarkerRegex = /(\[PERLU KONFIRMASI KLIEN[^\]]*\])/gi;
 
 	function splitMarkers(text: string): { text: string; highlight: boolean }[] {
@@ -122,8 +304,9 @@
 
 	function acceptForKind(kind: string): string {
 		if (kind === 'raw_docx') return '.docx,.txt,.md';
-		if (kind === 'photo') return '.png,.jpg,.jpeg,.webp';
-		return '.pdf,.docx,.txt,.md,.png,.jpg,.jpeg,.webp';
+		if (kind === 'photo')
+			return 'image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.jfif,.gif,.bmp,.avif';
+		return '.pdf,.docx,.txt,.md,image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.jfif';
 	}
 
 	function fileKindLabel(kind: string): string {
@@ -218,12 +401,46 @@
 		editingSource = true;
 	}
 
-	function handleAddFilesChange(e: Event) {
+	function appendSelectedFiles(current: File[], incomingList: FileList | null): File[] {
+		const incoming = incomingList ? Array.from(incomingList) : [];
+		if (incoming.length === 0) return current;
+		const seen = new Set(current.map((f) => `${f.name}:${f.size}:${f.lastModified}`));
+		const next = [...current];
+		for (const file of incoming) {
+			const key = `${file.name}:${file.size}:${file.lastModified}`;
+			if (!seen.has(key)) {
+				seen.add(key);
+				next.push(file);
+			}
+		}
+		return next;
+	}
+
+	function handleDomainFilePick(kind: ClientFileKind, e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
-		addFilesSelected = input.files ? Array.from(input.files) : [];
+		if (kind === 'photo') {
+			addPhotoSelected = appendSelectedFiles(addPhotoSelected, input.files);
+		} else if (kind === 'raw_docx') {
+			addDocxSelected = appendSelectedFiles(addDocxSelected, input.files);
+		} else {
+			addGuidelineSelected = appendSelectedFiles(addGuidelineSelected, input.files);
+		}
+		input.value = '';
+	}
+
+	function removeDomainSelected(kind: ClientFileKind, idx: number) {
+		if (kind === 'photo') {
+			addPhotoSelected = addPhotoSelected.filter((_, i) => i !== idx);
+		} else if (kind === 'raw_docx') {
+			addDocxSelected = addDocxSelected.filter((_, i) => i !== idx);
+		} else {
+			addGuidelineSelected = addGuidelineSelected.filter((_, i) => i !== idx);
+		}
 	}
 
 	function triggerReplaceFile(fileId: string, fileKind: string) {
+		if (busyAction !== null) return;
+		confirmDeleteFileId = null;
 		replacingFileId = fileId;
 		replacingFileKind = fileKind;
 		if (replaceInputEl) {
@@ -236,11 +453,22 @@
 	async function handleReplaceFileChange(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
 		const file = input.files?.[0];
-		if (!file || !order || !replacingFileId) return;
-
-		busyAction = `replace-${replacingFileId}`;
+		if (!file || !order || !replacingFileId) {
+			replacingFileId = null;
+			input.value = '';
+			return;
+		}
+		const targetFileId = replacingFileId;
+		const targetKind = replacingFileKind;
+		const seq = loadSeq;
+		busyAction = `replace-${targetFileId}`;
 		try {
-			order = await api.replaceOrderFile(order.id, replacingFileId, file, replacingFileKind);
+			const updated = await api.replaceOrderFile(order.id, targetFileId, file, targetKind);
+			if (seq !== loadSeq) return;
+			order = updated;
+			if (targetKind === 'guideline') {
+				editingSource = false;
+			}
 			toast.success(`File diganti dengan "${file.name}"`);
 			await inbox.refresh();
 		} catch (err) {
@@ -252,34 +480,80 @@
 		}
 	}
 
-	async function handleAddFilesSubmit() {
-		if (!order || addFilesSelected.length === 0) {
-			toast.error('Pilih minimal satu file untuk ditambahkan.');
+	async function handleAddDomainFiles(kind: ClientFileKind) {
+		if (!order || busyAction !== null) return;
+		const selected =
+			kind === 'photo'
+				? addPhotoSelected
+				: kind === 'raw_docx'
+					? addDocxSelected
+					: addGuidelineSelected;
+		if (selected.length === 0) {
+			toast.error(`Pilih minimal satu ${fileKindLabel(kind).toLowerCase()} untuk diunggah.`);
 			return;
 		}
-		busyAction = 'add-files';
+		const seq = loadSeq;
+		busyAction = `add-${kind}`;
 		try {
 			const fd = new FormData();
-			for (const f of addFilesSelected) {
-				fd.append(addFileKind, f);
+			for (const f of selected) {
+				fd.append(kind, f);
 			}
-			order = await api.addOrderFiles(order.id, fd);
-			toast.success(`${addFilesSelected.length} file klien ditambahkan.`);
-			addFilesSelected = [];
-			showAddFiles = false;
+			const updated = await api.addOrderFiles(order.id, fd);
+			if (seq !== loadSeq) return;
+			order = updated;
+			toast.success(`${selected.length} ${fileKindLabel(kind).toLowerCase()} ditambahkan.`);
+			if (kind === 'photo') {
+				addPhotoSelected = [];
+				showAddPhoto = false;
+			} else if (kind === 'raw_docx') {
+				addDocxSelected = [];
+				showAddDocx = false;
+			} else {
+				addGuidelineSelected = [];
+				showAddGuideline = false;
+				editingSource = false;
+			}
 			await inbox.refresh();
 		} catch (err) {
-			toast.error(err instanceof Error ? err.message : 'Gagal menambahkan file klien');
+			toast.error(
+				err instanceof Error ? err.message : `Gagal menambahkan ${fileKindLabel(kind).toLowerCase()}`
+			);
+		} finally {
+			busyAction = null;
+		}
+	}
+
+	function startEditWaDraft() {
+		editWaDraftText = effectiveWaReplyDraft;
+		editingWaDraft = true;
+	}
+
+	async function handleSaveWaDraft(nextText: string) {
+		if (!order) return;
+		const seq = loadSeq;
+		busyAction = 'save-wa';
+		try {
+			const updated = await api.updateOrder(order.id, { wa_reply_draft: nextText });
+			if (seq !== loadSeq) return;
+			order = updated;
+			editingWaDraft = false;
+			toast.success('Draft balasan WA disimpan & disinkronkan.');
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal menyimpan draft WA');
 		} finally {
 			busyAction = null;
 		}
 	}
 
 	async function handleDeleteClientFile(fileId: string, filename: string) {
-		if (!order) return;
+		if (!order || busyAction !== null) return;
+		const seq = loadSeq;
 		busyAction = `del-file-${fileId}`;
 		try {
-			order = await api.deleteOrderFile(order.id, fileId);
+			const updated = await api.deleteOrderFile(order.id, fileId);
+			if (seq !== loadSeq) return;
+			order = updated;
 			toast.success(`File "${filename}" dihapus`);
 			confirmDeleteFileId = null;
 			await inbox.refresh();
@@ -292,12 +566,15 @@
 
 	async function handleSaveSource() {
 		if (!order) return;
+		const seq = loadSeq;
 		busyAction = 'save-source';
 		try {
-			order = await api.updateOrder(order.id, {
+			const updated = await api.updateOrder(order.id, {
 				raw_notes: editRawNotes,
 				guideline_text: editGuidelineText
 			});
+			if (seq !== loadSeq) return;
+			order = updated;
 			editingSource = false;
 			toast.success('Source of Truth catatan mentah & panduan diperbarui!');
 			await inbox.refresh();
@@ -315,15 +592,18 @@
 			toast.error('Pilih state tujuan yang berbeda dari state saat ini.');
 			return;
 		}
+		const seq = loadSeq;
 		busyAction = 'transition-state';
 		try {
 			const prevLabel = ORDER_STATUS_META[order.status]?.shortLabel ?? order.status;
 			const nextLabel = ORDER_STATUS_META[targetStatus]?.shortLabel ?? targetStatus;
-			order = await api.transitionOrderState(order.id, {
+			const updated = await api.transitionOrderState(order.id, {
 				target_status: targetStatus,
 				reason: stateReason.trim() || undefined,
 				archive_snapshot: archiveSnapshot
 			});
+			if (seq !== loadSeq) return;
+			order = updated;
 			showStateModal = false;
 			toast.success(`State order berubah: ${prevLabel} → ${nextLabel}`);
 			await inbox.refresh();
@@ -334,37 +614,90 @@
 		}
 	}
 
-	async function loadOrder() {
-		if (!orderId) return;
+	let loadSeq = 0;
+	let lastOrderId = '';
+
+	function resetTransientOrderState() {
+		busyAction = null;
+		copiedWa = false;
+		copiedMissingWa = false;
+		copiedOutlineWa = false;
+		showDeleteConfirm = false;
+		showStateModal = false;
+		stateReason = '';
+		archiveSnapshot = true;
+		showAddPhoto = false;
+		addPhotoSelected = [];
+		showAddDocx = false;
+		addDocxSelected = [];
+		showAddGuideline = false;
+		addGuidelineSelected = [];
+		confirmDeleteFileId = null;
+		replacingFileId = null;
+		editingWaDraft = false;
+		editWaDraftText = '';
+		editingSource = false;
+		editRawNotes = '';
+		editGuidelineText = '';
+		expandedRevs = {};
+	}
+
+	async function loadOrder(targetId = orderId) {
+		if (!targetId) return;
+		const seq = ++loadSeq;
 		loading = true;
 		try {
-			order = await api.getOrder(orderId);
+			const fetched = await api.getOrder(targetId);
+			if (seq !== loadSeq) return;
+			order = fetched;
 		} catch (err) {
+			if (seq !== loadSeq) return;
+			order = null;
 			toast.error(err instanceof Error ? err.message : 'Gagal memuat detail order');
 		} finally {
-			loading = false;
+			if (seq === loadSeq) {
+				loading = false;
+			}
 		}
 	}
 
 	async function runAction(actionKey: string, fn: () => Promise<OrderDetail>, successMsg: string) {
+		const seq = loadSeq;
 		busyAction = actionKey;
 		try {
-			order = await fn();
+			const updated = await fn();
+			if (seq !== loadSeq) return;
+			order = updated;
+			if (['extract', 'quote', 'outline', 'qa'].includes(actionKey)) {
+				editingWaDraft = false;
+			}
 			toast.success(successMsg);
 			await inbox.refresh();
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : 'Proses gagal dijalankan');
 		} finally {
-			busyAction = null;
+			if (seq === loadSeq) {
+				busyAction = null;
+			}
 		}
 	}
 
 	async function handleCopyWa() {
-		if (!order?.wa_reply_draft) return;
-		if (await copyToClipboard(order.wa_reply_draft)) {
+		const text = editingWaDraft ? editWaDraftText : effectiveWaReplyDraft;
+		if (!text) return;
+		if (await copyToClipboard(text)) {
 			copiedWa = true;
 			toast.success('Draft balasan WA disalin');
 			setTimeout(() => (copiedWa = false), 1600);
+		}
+	}
+
+	async function handleCopyOutlineWa() {
+		if (!outlineMissingItemsWa) return;
+		if (await copyToClipboard(outlineMissingItemsWa)) {
+			copiedOutlineWa = true;
+			toast.success('Checklist konfirmasi Outline disalin');
+			setTimeout(() => (copiedOutlineWa = false), 1600);
 		}
 	}
 
@@ -421,15 +754,19 @@
 
 	async function handleFlywheel() {
 		if (!order) return;
+		const seq = loadSeq;
 		busyAction = 'flywheel';
 		try {
 			const idea = await api.triggerOrderFlywheel(order.id);
+			if (seq !== loadSeq) return;
 			toast.success(`Studi kasus anonim "${idea.title}" masuk ke Research & Ide!`);
-			await Promise.all([loadOrder(), inbox.refresh()]);
+			await Promise.all([loadOrder(order.id), inbox.refresh()]);
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : 'Gagal mengirim ke Tim Riset');
 		} finally {
-			busyAction = null;
+			if (seq === loadSeq) {
+				busyAction = null;
+			}
 		}
 	}
 
@@ -449,20 +786,29 @@
 	}
 
 	async function quickDecide(permId: string, decision: 'approve' | 'reject') {
+		const seq = loadSeq;
+		const currentId = orderId;
 		busyAction = `perm-${permId}`;
 		try {
 			await api.decidePermission(permId, decision);
+			if (seq !== loadSeq) return;
 			toast.success(decision === 'approve' ? 'Gerbang di-Approve!' : 'Gerbang ditolak / diminta revisi');
-			await Promise.all([loadOrder(), inbox.refresh()]);
+			await Promise.all([loadOrder(currentId), inbox.refresh()]);
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : 'Gagal memproses keputusan');
 		} finally {
-			busyAction = null;
+			if (seq === loadSeq) {
+				busyAction = null;
+			}
 		}
 	}
 
-	onMount(() => {
-		loadOrder();
+	$effect(() => {
+		const nextId = orderId;
+		if (!nextId || nextId === lastOrderId) return;
+		lastOrderId = nextId;
+		resetTransientOrderState();
+		void loadOrder(nextId);
 	});
 </script>
 
@@ -750,20 +1096,26 @@
 						</div>
 					{/if}
 
-					{#if order.wa_reply_draft}
+					{#if order.wa_reply_draft !== null}
 						<div class="rounded-xl border border-[#334155] bg-[#0F172A] text-slate-100 p-4 space-y-3">
 							<div class="flex flex-wrap items-center justify-between gap-2">
 								<span class="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-[#93C5FD]">
 									<MessageSquare class="h-3.5 w-3.5" />
 									Draft Balasan WA Siap Kirim
 								</span>
-								<div class="flex items-center gap-2">
+								<div class="flex flex-wrap items-center gap-2">
+									{#if !editingWaDraft}
+										<button type="button" onclick={startEditWaDraft} class="rounded-lg border border-[#334155] bg-[#1E293B] px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-700 cursor-pointer inline-flex items-center gap-1">
+											<Pencil class="h-3 w-3 text-[#93C5FD]" />
+											Edit
+										</button>
+									{/if}
 									<button type="button" onclick={handleCopyWa} class="rounded-lg border border-[#334155] bg-[#1E293B] px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-700 cursor-pointer inline-flex items-center gap-1">
 										<Copy class="h-3 w-3 text-[#FEF08A]" />
 										{copiedWa ? 'Disalin!' : 'Salin Draft'}
 									</button>
 									<a
-										href={toWaLink(order.client_wa, order.wa_reply_draft)}
+										href={toWaLink(order.client_wa, editingWaDraft ? editWaDraftText : effectiveWaReplyDraft)}
 										target="_blank"
 										rel="noopener noreferrer"
 										class="btn-cobalt text-xs py-1 px-2.5"
@@ -773,7 +1125,49 @@
 									</a>
 								</div>
 							</div>
-							<pre class="whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-200">{order.wa_reply_draft}</pre>
+
+							{#if (waDraftHasFalseComplete || waDraftMissingOutlineItems) && !editingWaDraft}
+								<div class="rounded-lg border border-[#FDE047]/60 bg-[#FEF08A]/15 px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[11.5px] text-[#FEF08A]">
+									<span class="flex items-center gap-1.5 font-semibold">
+										<AlertTriangle class="h-3.5 w-3.5 shrink-0" />
+										Disinkronkan otomatis dengan {allPendingClientItems.length} poin data kosong / kuning di Outline
+									</span>
+									<button
+										type="button"
+										disabled={busyAction === 'save-wa'}
+										onclick={() => handleSaveWaDraft(effectiveWaReplyDraft)}
+										class="rounded-md bg-[#FEF08A] text-[#0F172A] px-2.5 py-1 text-[11px] font-extrabold hover:bg-yellow-200 cursor-pointer shrink-0"
+									>
+										{busyAction === 'save-wa' ? 'Menyimpan...' : 'Simpan Sinkronisasi'}
+									</button>
+								</div>
+							{/if}
+
+							{#if editingWaDraft}
+								<div class="space-y-2.5">
+									<textarea
+										rows="9"
+										class="w-full rounded-lg border border-[#334155] bg-[#1E293B] p-3 text-xs leading-relaxed text-slate-100 focus:outline-none focus:border-[#60A5FA]"
+										bind:value={editWaDraftText}
+									></textarea>
+									<div class="flex justify-end gap-2">
+										<button type="button" onclick={() => (editingWaDraft = false)} class="rounded-lg border border-[#334155] bg-[#1E293B] px-3 py-1 text-xs font-semibold text-slate-200 hover:bg-slate-700 cursor-pointer">
+											Batal
+										</button>
+										<button
+											type="button"
+											disabled={busyAction === 'save-wa'}
+											onclick={() => handleSaveWaDraft(editWaDraftText)}
+											class="btn-cobalt text-xs py-1 px-3"
+										>
+											<Save class="h-3 w-3" />
+											{busyAction === 'save-wa' ? 'Menyimpan...' : 'Simpan Draft'}
+										</button>
+									</div>
+								</div>
+							{:else}
+								<pre class="whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-200">{effectiveWaReplyDraft}</pre>
+							{/if}
 						</div>
 					{/if}
 				</section>
@@ -841,7 +1235,7 @@
 								Struktur Outline ({order.outline.length} Bagian/BAB)
 							</p>
 							<div class="space-y-2">
-								{#each order.outline as ch (`${ch.number}-${ch.title}`)}
+								{#each order.outline as ch, chIdx (`${ch.number}-${ch.title}-${chIdx}`)}
 									<div class="rounded-xl border p-3.5 space-y-2" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
 										<div class="flex flex-wrap items-center justify-between gap-2">
 											<h3 class="text-sm font-extrabold" style="color: var(--ink-primary);">
@@ -878,6 +1272,32 @@
 						</div>
 					{/if}
 
+					{#if outlineMissingItemsWa}
+						<div class="rounded-xl border border-[#334155] bg-[#0F172A] text-slate-100 p-4 space-y-2.5">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<p class="text-[11px] font-bold uppercase tracking-[0.06em] text-[#FEF08A]">
+									Checklist Konfirmasi Outline ({outlineConfirmationItems.length} poin kuning)
+								</p>
+								<div class="flex items-center gap-2">
+									<button type="button" onclick={handleCopyOutlineWa} class="btn-ghost text-[11px] py-1 px-2.5 bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700">
+										<Copy class="h-3 w-3" />
+										{copiedOutlineWa ? 'Tersalin!' : 'Salin Checklist WA'}
+									</button>
+									<a
+										href={toWaLink(order.client_wa, outlineMissingItemsWa)}
+										target="_blank"
+										rel="noopener noreferrer"
+										class="btn-cobalt text-[11px] py-1 px-2.5"
+									>
+										<MessageSquare class="h-3 w-3" />
+										Kirim WA
+									</a>
+								</div>
+							</div>
+							<pre class="whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-200">{outlineMissingItemsWa}</pre>
+						</div>
+					{/if}
+
 					{#if order.generated_docx_filename}
 						<div class="rounded-2xl border p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3" style="border-color: var(--accent-soft-border); background-color: var(--accent-soft);">
 							<div class="space-y-0.5">
@@ -904,7 +1324,7 @@
 								Preview Isi Draft (Tanda Stabilo = Data Perlu Konfirmasi Klien)
 							</p>
 							<div class="rounded-xl border p-4 max-h-96 overflow-y-auto space-y-4 text-xs leading-relaxed" style="border-color: var(--border-hairline); background-color: var(--bg-surface);">
-								{#each order.draft_sections as sec (`draft-${sec.number}-${sec.title}`)}
+								{#each order.draft_sections as sec, sIdx (`draft-${sec.number}-${sec.title}-${sIdx}`)}
 									<div class="space-y-2">
 										<h3 class="text-sm font-extrabold border-b pb-1" style="color: var(--ink-primary); border-color: var(--border-hairline);">
 											{sec.title}
@@ -1357,23 +1777,142 @@
 					onchange={handleReplaceFileChange}
 				/>
 
-				<!-- 1. File Klien · Source of Truth -->
+				<!-- 1A. Foto Kegiatan · Dokumentasi -->
 				<div class="paper-card p-5 space-y-3">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<div class="flex flex-wrap items-center gap-1.5">
-							<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
-								File Klien ({clientFiles.length})
+							<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 shrink-0">
+								<ImageIcon class="h-3.5 w-3.5" />
+							</span>
+							<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-primary);">
+								Foto Kegiatan ({photoFiles.length})
 							</h3>
 							<span class="rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.05em]">
-								Source of Truth
+								Dokumentasi
 							</span>
 						</div>
 						<button
 							type="button"
-							onclick={() => (showAddFiles = !showAddFiles)}
+							disabled={busyAction !== null}
+							onclick={() => (showAddPhoto = !showAddPhoto)}
 							class="btn-ghost text-[11px] py-1 px-2"
 						>
-							{#if showAddFiles}
+							{#if showAddPhoto}
+								<X class="h-3 w-3" />
+								Tutup
+							{:else}
+								<Plus class="h-3 w-3" />
+								Tambah Foto
+							{/if}
+						</button>
+					</div>
+
+					{#if showAddPhoto}
+						<div class="rounded-xl border p-3 space-y-2.5 text-xs border-emerald-500/30 bg-emerald-500/5">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<span class="text-[10px] font-bold uppercase tracking-[0.06em] text-emerald-700 dark:text-emerald-300">
+									.png / .jpg / .webp / .jfif / .gif
+								</span>
+								<label class="btn-ghost text-[11px] py-1 px-2.5 {busyAction !== null ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
+									<Plus class="h-3 w-3" />
+									Pilih Foto
+									<input
+										type="file"
+										multiple
+										disabled={busyAction !== null}
+										accept={acceptForKind('photo')}
+										onchange={(e) => handleDomainFilePick('photo', e)}
+										class="hidden"
+									/>
+								</label>
+							</div>
+							{#if addPhotoSelected.length > 0}
+								<div class="flex flex-wrap gap-1.5">
+									{#each addPhotoSelected as pf, idx (`ph-${pf.name}-${pf.size}-${pf.lastModified}`)}
+										<span class="inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold max-w-full" style="border-color: var(--border-hairline); background-color: var(--bg-surface); color: var(--ink-primary);">
+											<span class="truncate max-w-[150px]">{pf.name}</span>
+											<button type="button" disabled={busyAction !== null} onclick={() => removeDomainSelected('photo', idx)} class="hover:opacity-75 cursor-pointer disabled:opacity-40" style="color: var(--ink-muted);" aria-label="Hapus {pf.name}">
+												<X class="h-3 w-3" />
+											</button>
+										</span>
+									{/each}
+								</div>
+							{:else}
+								<p class="text-[11px]" style="color: var(--ink-muted);">Bisa pilih beberapa kali sebelum upload.</p>
+							{/if}
+							<div class="flex justify-end gap-1.5">
+								<button type="button" disabled={busyAction !== null} onclick={() => { showAddPhoto = false; addPhotoSelected = []; }} class="btn-ghost text-[11px] py-1 px-2.5">
+									Batal
+								</button>
+								<button
+									type="button"
+									disabled={busyAction !== null || addPhotoSelected.length === 0}
+									onclick={() => handleAddDomainFiles('photo')}
+									class="btn-cobalt text-[11px] py-1 px-3"
+								>
+									<Upload class="h-3 w-3" />
+									{busyAction === 'add-photo' ? 'Mengunggah...' : `Upload (${addPhotoSelected.length})`}
+								</button>
+							</div>
+						</div>
+					{/if}
+
+					{#if photoFiles.length === 0}
+						<p class="text-xs" style="color: var(--ink-muted);">Belum ada foto kegiatan. Klik <strong>+ Tambah Foto</strong> bila klien mengirim dokumentasi.</p>
+					{:else}
+						<div class="grid grid-cols-2 gap-2.5">
+							{#each photoFiles as f (f.id)}
+								<div class="rounded-xl border overflow-hidden flex flex-col justify-between text-xs" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+									<a href={f.url} target="_blank" rel="noopener noreferrer" class="block bg-slate-100 dark:bg-slate-900 overflow-hidden" title="Buka {f.filename}">
+										<img src={f.url} alt={f.filename} class="w-full h-24 object-cover block hover:scale-105 transition-transform" loading="lazy" />
+									</a>
+									<div class="p-2 space-y-1.5">
+										<p class="font-bold text-[11px] truncate" style="color: var(--ink-primary);" title={f.filename}>{f.filename}</p>
+										<p class="text-[10px]" style="color: var(--ink-muted);">{formatBytes(f.size_bytes)}</p>
+										<div class="flex items-center justify-between gap-1 pt-1 border-t" style="border-color: var(--border-hairline);">
+											{#if confirmDeleteFileId === f.id}
+												<button type="button" disabled={busyAction !== null} onclick={() => (confirmDeleteFileId = null)} class="btn-ghost text-[10px] py-0.5 px-1.5">Batal</button>
+												<button type="button" disabled={busyAction !== null} onclick={() => handleDeleteClientFile(f.id, f.filename)} class="btn-danger text-[10px] py-0.5 px-1.5">
+													{busyAction === `del-file-${f.id}` ? '...' : 'Hapus'}
+												</button>
+											{:else}
+												<button type="button" disabled={busyAction !== null} onclick={() => triggerReplaceFile(f.id, f.file_kind)} class="btn-ghost text-[10px] py-0.5 px-1.5">
+													<RefreshCw class="h-2.5 w-2.5 {busyAction === `replace-${f.id}` ? 'animate-spin' : ''}" />
+													Ganti
+												</button>
+												<button type="button" disabled={busyAction !== null} onclick={() => (confirmDeleteFileId = f.id)} class="btn-ghost text-[10px] py-0.5 px-1.5" style="color: var(--danger); border-color: var(--danger-border);" aria-label="Hapus {f.filename}">
+													<Trash2 class="h-2.5 w-2.5" />
+												</button>
+											{/if}
+										</div>
+									</div>
+								</div>
+							{/each}
+						</div>
+					{/if}
+				</div>
+
+				<!-- 1B. Dokumen Mentah · Bahan Teks / Word -->
+				<div class="paper-card p-5 space-y-3">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<div class="flex flex-wrap items-center gap-1.5">
+							<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-[#2563EB]/12 text-[#2563EB] shrink-0">
+								<FileText class="h-3.5 w-3.5" />
+							</span>
+							<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-primary);">
+								Dokumen Mentah ({rawDocxFiles.length})
+							</h3>
+							<span class="rounded bg-[#2563EB]/12 text-[#2563EB] px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.05em]">
+								Bahan Teks
+							</span>
+						</div>
+						<button
+							type="button"
+							disabled={busyAction !== null}
+							onclick={() => (showAddDocx = !showAddDocx)}
+							class="btn-ghost text-[11px] py-1 px-2"
+						>
+							{#if showAddDocx}
 								<X class="h-3 w-3" />
 								Tutup
 							{:else}
@@ -1383,61 +1922,61 @@
 						</button>
 					</div>
 
-					{#if showAddFiles}
+					{#if showAddDocx}
 						<div class="rounded-xl border p-3 space-y-2.5 text-xs" style="border-color: var(--accent-soft-border); background-color: var(--accent-soft);">
-							<label class="block space-y-1">
-								<span class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--accent-text);">Jenis Lampiran</span>
-								<select class="archival-input py-1.5 text-xs w-full" bind:value={addFileKind}>
-									<option value="photo">Foto Kegiatan (png/jpg/webp)</option>
-									<option value="raw_docx">Dokumen Mentah (docx/txt/md)</option>
-									<option value="guideline">Panduan Format (pdf/docx/img/txt)</option>
-								</select>
-							</label>
-							<label class="block space-y-1">
-								<span class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--accent-text);">Pilih File (bisa lebih dari 1)</span>
-								<input
-									type="file"
-									multiple
-									accept={acceptForKind(addFileKind)}
-									onchange={handleAddFilesChange}
-									class="block w-full text-[11px] file:mr-2 file:rounded-lg file:border-0 file:bg-[#2563EB] file:px-2.5 file:py-1 file:text-[11px] file:font-bold file:text-white cursor-pointer"
-									style="color: var(--ink-secondary);"
-								/>
-							</label>
-							{#if addFilesSelected.length > 0}
-								<p class="text-[11px] font-semibold" style="color: var(--ink-primary);">
-									{addFilesSelected.length} file siap diunggah
-								</p>
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<span class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--accent-text);">
+									.docx / .txt / .md
+								</span>
+								<label class="btn-ghost text-[11px] py-1 px-2.5 {busyAction !== null ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
+									<Plus class="h-3 w-3" />
+									Pilih File
+									<input
+										type="file"
+										multiple
+										disabled={busyAction !== null}
+										accept={acceptForKind('raw_docx')}
+										onchange={(e) => handleDomainFilePick('raw_docx', e)}
+										class="hidden"
+									/>
+								</label>
+							</div>
+							{#if addDocxSelected.length > 0}
+								<div class="flex flex-wrap gap-1.5">
+									{#each addDocxSelected as df, idx (`dx-${df.name}-${df.size}-${df.lastModified}`)}
+										<span class="inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold max-w-full" style="border-color: var(--border-hairline); background-color: var(--bg-surface); color: var(--ink-primary);">
+											<span class="truncate max-w-[150px]">{df.name}</span>
+											<button type="button" disabled={busyAction !== null} onclick={() => removeDomainSelected('raw_docx', idx)} class="hover:opacity-75 cursor-pointer disabled:opacity-40" style="color: var(--ink-muted);" aria-label="Hapus {df.name}">
+												<X class="h-3 w-3" />
+											</button>
+										</span>
+									{/each}
+								</div>
 							{/if}
 							<div class="flex justify-end gap-1.5">
-								<button type="button" onclick={() => { showAddFiles = false; addFilesSelected = []; }} class="btn-ghost text-[11px] py-1 px-2.5">
+								<button type="button" disabled={busyAction !== null} onclick={() => { showAddDocx = false; addDocxSelected = []; }} class="btn-ghost text-[11px] py-1 px-2.5">
 									Batal
 								</button>
 								<button
 									type="button"
-									disabled={busyAction === 'add-files' || addFilesSelected.length === 0}
-									onclick={handleAddFilesSubmit}
+									disabled={busyAction !== null || addDocxSelected.length === 0}
+									onclick={() => handleAddDomainFiles('raw_docx')}
 									class="btn-cobalt text-[11px] py-1 px-3"
 								>
 									<Upload class="h-3 w-3" />
-									{busyAction === 'add-files' ? 'Mengunggah...' : 'Upload'}
+									{busyAction === 'add-raw_docx' ? 'Mengunggah...' : `Upload (${addDocxSelected.length})`}
 								</button>
 							</div>
 						</div>
 					{/if}
 
-					{#if clientFiles.length === 0}
-						<p class="text-xs" style="color: var(--ink-muted);">Tidak ada lampiran file. Klik <strong>+ Tambah</strong> jika ada bahan klien yang menyusul.</p>
+					{#if rawDocxFiles.length === 0}
+						<p class="text-xs" style="color: var(--ink-muted);">Belum ada file <code>.docx</code>/teks mentah dari klien.</p>
 					{:else}
 						<div class="space-y-2">
-							{#each clientFiles as f (f.id)}
+							{#each rawDocxFiles as f (f.id)}
 								<div class="rounded-xl border p-2.5 space-y-2 text-xs" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
-									<a
-										href={f.url}
-										target="_blank"
-										rel="noopener noreferrer"
-										class="block hover:opacity-80 transition-opacity"
-									>
+									<a href={f.url} target="_blank" rel="noopener noreferrer" class="block hover:opacity-80 transition-opacity">
 										<div class="flex items-center justify-between gap-2">
 											<span class="font-bold truncate" style="color: var(--ink-primary);" title={f.filename}>{f.filename}</span>
 											<span class="uppercase font-mono text-[9.5px] shrink-0 px-1.5 py-0.5 rounded" style="background-color: var(--accent-soft); color: var(--accent-text);">
@@ -1446,38 +1985,136 @@
 										</div>
 										<p class="text-[11px] mt-0.5" style="color: var(--ink-muted);">{formatBytes(f.size_bytes)}</p>
 									</a>
-
 									<div class="flex items-center justify-end gap-1.5 pt-1 border-t" style="border-color: var(--border-hairline);">
 										{#if confirmDeleteFileId === f.id}
 											<span class="text-[10.5px] font-bold mr-auto" style="color: var(--danger);">Hapus file?</span>
-											<button type="button" onclick={() => (confirmDeleteFileId = null)} class="btn-ghost text-[10.5px] py-0.5 px-2">
-												Batal
-											</button>
-											<button
-												type="button"
-												disabled={busyAction === `del-file-${f.id}`}
-												onclick={() => handleDeleteClientFile(f.id, f.filename)}
-												class="btn-danger text-[10.5px] py-0.5 px-2"
-											>
+											<button type="button" disabled={busyAction !== null} onclick={() => (confirmDeleteFileId = null)} class="btn-ghost text-[10.5px] py-0.5 px-2">Batal</button>
+											<button type="button" disabled={busyAction !== null} onclick={() => handleDeleteClientFile(f.id, f.filename)} class="btn-danger text-[10.5px] py-0.5 px-2">
 												{busyAction === `del-file-${f.id}` ? 'Hapus...' : 'Ya'}
 											</button>
 										{:else}
-											<button
-												type="button"
-												disabled={busyAction !== null}
-												onclick={() => triggerReplaceFile(f.id, f.file_kind)}
-												class="btn-ghost text-[10.5px] py-0.5 px-2"
-											>
+											<button type="button" disabled={busyAction !== null} onclick={() => triggerReplaceFile(f.id, f.file_kind)} class="btn-ghost text-[10.5px] py-0.5 px-2">
 												<RefreshCw class="h-3 w-3 {busyAction === `replace-${f.id}` ? 'animate-spin' : ''}" />
 												{busyAction === `replace-${f.id}` ? 'Ganti...' : 'Ganti'}
 											</button>
-											<button
-												type="button"
-												disabled={busyAction !== null}
-												onclick={() => (confirmDeleteFileId = f.id)}
-												class="btn-ghost text-[10.5px] py-0.5 px-2"
-												style="color: var(--danger); border-color: var(--danger-border);"
-											>
+											<button type="button" disabled={busyAction !== null} onclick={() => (confirmDeleteFileId = f.id)} class="btn-ghost text-[10.5px] py-0.5 px-2" style="color: var(--danger); border-color: var(--danger-border);">
+												<Trash2 class="h-3 w-3" />
+												Hapus
+											</button>
+										{/if}
+									</div>
+								</div>
+							{/each}
+						</div>
+					{/if}
+				</div>
+
+				<!-- 1C. Buku Panduan Format · Aturan Format -->
+				<div class="paper-card p-5 space-y-3">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<div class="flex flex-wrap items-center gap-1.5">
+							<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-amber-500/15 text-amber-700 dark:text-amber-300 shrink-0">
+								<BookOpen class="h-3.5 w-3.5" />
+							</span>
+							<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-primary);">
+								Buku Panduan ({guidelineFiles.length})
+							</h3>
+							<span class="rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.05em]">
+								Aturan Format
+							</span>
+						</div>
+						<button
+							type="button"
+							disabled={busyAction !== null}
+							onclick={() => (showAddGuideline = !showAddGuideline)}
+							class="btn-ghost text-[11px] py-1 px-2"
+						>
+							{#if showAddGuideline}
+								<X class="h-3 w-3" />
+								Tutup
+							{:else}
+								<Plus class="h-3 w-3" />
+								Tambah
+							{/if}
+						</button>
+					</div>
+
+					{#if showAddGuideline}
+						<div class="rounded-xl border p-3 space-y-2.5 text-xs border-amber-500/35 bg-amber-500/5">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<span class="text-[10px] font-bold uppercase tracking-[0.06em] text-amber-700 dark:text-amber-300">
+									.pdf / .docx / .txt / gambar
+								</span>
+								<label class="btn-ghost text-[11px] py-1 px-2.5 {busyAction !== null ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
+									<Plus class="h-3 w-3" />
+									Pilih Panduan
+									<input
+										type="file"
+										multiple
+										disabled={busyAction !== null}
+										accept={acceptForKind('guideline')}
+										onchange={(e) => handleDomainFilePick('guideline', e)}
+										class="hidden"
+									/>
+								</label>
+							</div>
+							{#if addGuidelineSelected.length > 0}
+								<div class="flex flex-wrap gap-1.5">
+									{#each addGuidelineSelected as gf, idx (`gd-${gf.name}-${gf.size}-${gf.lastModified}`)}
+										<span class="inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold max-w-full" style="border-color: var(--border-hairline); background-color: var(--bg-surface); color: var(--ink-primary);">
+											<span class="truncate max-w-[150px]">{gf.name}</span>
+											<button type="button" disabled={busyAction !== null} onclick={() => removeDomainSelected('guideline', idx)} class="hover:opacity-75 cursor-pointer disabled:opacity-40" style="color: var(--ink-muted);" aria-label="Hapus {gf.name}">
+												<X class="h-3 w-3" />
+											</button>
+										</span>
+									{/each}
+								</div>
+							{/if}
+							<div class="flex justify-end gap-1.5">
+								<button type="button" disabled={busyAction !== null} onclick={() => { showAddGuideline = false; addGuidelineSelected = []; }} class="btn-ghost text-[11px] py-1 px-2.5">
+									Batal
+								</button>
+								<button
+									type="button"
+									disabled={busyAction !== null || addGuidelineSelected.length === 0}
+									onclick={() => handleAddDomainFiles('guideline')}
+									class="btn-cobalt text-[11px] py-1 px-3"
+								>
+									<Upload class="h-3 w-3" />
+									{busyAction === 'add-guideline' ? 'Mengunggah...' : `Upload (${addGuidelineSelected.length})`}
+								</button>
+							</div>
+						</div>
+					{/if}
+
+					{#if guidelineFiles.length === 0}
+						<p class="text-xs" style="color: var(--ink-muted);">Belum ada file buku panduan kampus/sekolah.</p>
+					{:else}
+						<div class="space-y-2">
+							{#each guidelineFiles as f (f.id)}
+								<div class="rounded-xl border p-2.5 space-y-2 text-xs" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+									<a href={f.url} target="_blank" rel="noopener noreferrer" class="block hover:opacity-80 transition-opacity">
+										<div class="flex items-center justify-between gap-2">
+											<span class="font-bold truncate" style="color: var(--ink-primary);" title={f.filename}>{f.filename}</span>
+											<span class="uppercase font-mono text-[9.5px] shrink-0 px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-700 dark:text-amber-300">
+												{fileKindLabel(f.file_kind)}
+											</span>
+										</div>
+										<p class="text-[11px] mt-0.5" style="color: var(--ink-muted);">{formatBytes(f.size_bytes)}</p>
+									</a>
+									<div class="flex items-center justify-end gap-1.5 pt-1 border-t" style="border-color: var(--border-hairline);">
+										{#if confirmDeleteFileId === f.id}
+											<span class="text-[10.5px] font-bold mr-auto" style="color: var(--danger);">Hapus file?</span>
+											<button type="button" disabled={busyAction !== null} onclick={() => (confirmDeleteFileId = null)} class="btn-ghost text-[10.5px] py-0.5 px-2">Batal</button>
+											<button type="button" disabled={busyAction !== null} onclick={() => handleDeleteClientFile(f.id, f.filename)} class="btn-danger text-[10.5px] py-0.5 px-2">
+												{busyAction === `del-file-${f.id}` ? 'Hapus...' : 'Ya'}
+											</button>
+										{:else}
+											<button type="button" disabled={busyAction !== null} onclick={() => triggerReplaceFile(f.id, f.file_kind)} class="btn-ghost text-[10.5px] py-0.5 px-2">
+												<RefreshCw class="h-3 w-3 {busyAction === `replace-${f.id}` ? 'animate-spin' : ''}" />
+												{busyAction === `replace-${f.id}` ? 'Ganti...' : 'Ganti'}
+											</button>
+											<button type="button" disabled={busyAction !== null} onclick={() => (confirmDeleteFileId = f.id)} class="btn-ghost text-[10.5px] py-0.5 px-2" style="color: var(--danger); border-color: var(--danger-border);">
 												<Trash2 class="h-3 w-3" />
 												Hapus
 											</button>

@@ -2,15 +2,19 @@ use std::{str::FromStr, time::Duration};
 
 use chrono::Utc;
 use sqlx::{
-    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions},
+    sqlite::{SqliteConnectOptions, SqliteJournalMode, SqlitePoolOptions, SqliteSynchronous},
     SqlitePool,
 };
 use uuid::Uuid;
 
-use crate::{auth::hash_password, config::Config, error::AppError};
+use crate::{auth::hash_password_async, config::Config, error::AppError};
 
 pub async fn init_db(config: &Config) -> Result<SqlitePool, AppError> {
-    if let Some(path_str) = config.database_url.strip_prefix("sqlite://") {
+    if let Some(path_str) = config
+        .database_url
+        .strip_prefix("sqlite://")
+        .or_else(|| config.database_url.strip_prefix("sqlite:"))
+    {
         let path_without_query = path_str.split('?').next().unwrap_or(path_str);
         if path_without_query != ":memory:" && !path_without_query.is_empty() {
             if let Some(parent) = std::path::Path::new(path_without_query).parent() {
@@ -27,11 +31,20 @@ pub async fn init_db(config: &Config) -> Result<SqlitePool, AppError> {
         .map_err(|e| AppError::Internal(format!("Invalid DATABASE_URL: {e}")))?
         .create_if_missing(true)
         .journal_mode(SqliteJournalMode::Wal)
+        .synchronous(SqliteSynchronous::Normal)
         .foreign_keys(true)
-        .busy_timeout(Duration::from_secs(5));
+        .busy_timeout(Duration::from_secs(15));
+
+    let max_conns = if config.database_url.contains(":memory:")
+        && !config.database_url.contains("cache=shared")
+    {
+        1
+    } else {
+        5
+    };
 
     let pool = SqlitePoolOptions::new()
-        .max_connections(5)
+        .max_connections(max_conns)
         .connect_with(opts)
         .await
         .map_err(|e| AppError::Internal(format!("Failed to connect to SQLite: {e}")))?;
@@ -62,7 +75,7 @@ async fn bootstrap_admin(pool: &SqlitePool, config: &Config) -> Result<(), AppEr
     })?;
 
     let id = Uuid::now_v7().to_string();
-    let password_hash = hash_password(password)?;
+    let password_hash = hash_password_async(password.to_string()).await?;
     let now = Utc::now().to_rfc3339();
 
     sqlx::query(

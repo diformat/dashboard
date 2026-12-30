@@ -193,8 +193,10 @@ fn weekday_label_id(w: Weekday) -> &'static str {
 pub async fn build_schedule_status(state: &AppState) -> Result<MarketingScheduleStatus, AppError> {
     let cfg = &state.config.marketing_schedule;
     let wd = weekday_from_str(&cfg.weekday);
-    let wib_hour = (cfg.hour_utc + 7) % 24;
-    let wib_label = format!("{} {:02}:00 WIB", weekday_label_id(wd), wib_hour);
+    let wib_raw = cfg.hour_utc + 7;
+    let wib_wd = if wib_raw >= 24 { wd.succ() } else { wd };
+    let wib_hour = wib_raw % 24;
+    let wib_label = format!("{} {:02}:00 WIB", weekday_label_id(wib_wd), wib_hour);
     let current_week_label = iso_week_label(Utc::now());
     let (count,): (i64,) =
         sqlx::query_as("SELECT COUNT(*) FROM marketing_weekly_reports WHERE week_label = ?")
@@ -282,32 +284,41 @@ pub async fn collect_weekly_metrics(
     .fetch_one(&state.pool)
     .await?;
 
-    let order_rows: Vec<(String, String, Option<String>)> = sqlx::query_as(
-        "SELECT status, created_at, quote_estimate_json FROM orders \
-         WHERE created_at >= ? AND created_at <= ?",
+    let order_rows: Vec<(String,)> =
+        sqlx::query_as("SELECT created_at FROM orders WHERE created_at >= ? AND created_at <= ?")
+            .bind(&start_iso)
+            .bind(&end_iso)
+            .fetch_all(&state.pool)
+            .await?;
+
+    let orders_incoming = order_rows.len() as i64;
+    let mut daily_orders: HashMap<String, i64> = HashMap::new();
+    for (created_at,) in order_rows {
+        if let Some(day) = created_at.get(0..10) {
+            *daily_orders.entry(day.to_string()).or_insert(0) += 1;
+        }
+    }
+
+    let completed_rows: Vec<(Option<String>,)> = sqlx::query_as(
+        "SELECT quote_estimate_json FROM orders \
+         WHERE status = 'completed_acc' \
+           AND COALESCE(completed_at, updated_at) >= ? \
+           AND COALESCE(completed_at, updated_at) <= ?",
     )
     .bind(&start_iso)
     .bind(&end_iso)
     .fetch_all(&state.pool)
     .await?;
 
-    let orders_incoming = order_rows.len() as i64;
-    let mut orders_completed = 0i64;
+    let orders_completed = completed_rows.len() as i64;
     let mut orders_revenue_idr = 0i64;
-    let mut daily_orders: HashMap<String, i64> = HashMap::new();
-    for (st, created_at, quote_json) in order_rows {
-        if let Some(day) = created_at.get(0..10) {
-            *daily_orders.entry(day.to_string()).or_insert(0) += 1;
-        }
-        if st == "completed_acc" {
-            orders_completed += 1;
-            if let Some(raw_q) = quote_json {
-                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw_q) {
-                    orders_revenue_idr += v
-                        .get("total_price_idr")
-                        .and_then(|n| n.as_i64())
-                        .unwrap_or(0);
-                }
+    for (quote_json,) in completed_rows {
+        if let Some(raw_q) = quote_json {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw_q) {
+                orders_revenue_idr += v
+                    .get("total_price_idr")
+                    .and_then(|n| n.as_i64())
+                    .unwrap_or(0);
             }
         }
     }

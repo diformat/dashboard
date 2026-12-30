@@ -63,7 +63,7 @@
 	}
 
 	function getMissingItemsWa(item: PermissionRequest): string | null {
-		if (item.gate_type !== 'order_qa') return null;
+		if (item.gate_type !== 'order_qa' && item.gate_type !== 'order_outline') return null;
 		const txt = item.payload?.missing_items_wa;
 		return typeof txt === 'string' && txt.trim().length > 0 ? txt : null;
 	}
@@ -74,19 +74,29 @@
 		}
 	}
 
+	let loadSeq = 0;
+
 	async function loadItems() {
+		const seq = ++loadSeq;
 		loading = true;
 		try {
 			const res = await api.listPermissions({
 				status: statusFilter,
 				gate_type: gateFilter !== 'all' ? gateFilter : undefined
 			});
+			if (seq !== loadSeq) return;
 			items = res.items;
 			inbox.setPendingCount(res.pending_count);
+			if (statusFilter === 'pending' && gateFilter === 'all') {
+				void inbox.refresh();
+			}
 		} catch (err) {
+			if (seq !== loadSeq) return;
 			toast.error(err instanceof Error ? err.message : 'Gagal memuat pusat persetujuan');
 		} finally {
-			loading = false;
+			if (seq === loadSeq) {
+				loading = false;
+			}
 		}
 	}
 
@@ -288,7 +298,9 @@
 						<div class="rounded-xl border p-3.5 space-y-2.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
 							<div class="flex flex-wrap items-center justify-between gap-2">
 								<p class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
-									Preview Visual QA ({entry.previewUrls.length} hal)
+									{entry.previewUrls.length > 0
+										? `Preview Visual QA (${entry.previewUrls.length} hal)`
+										: 'Checklist Konfirmasi WA'}
 								</p>
 								{#if entry.missingItemsWa}
 									<button

@@ -18,6 +18,11 @@ export const inbox = {
 	setPendingCount(count: number) {
 		pendingCount = Math.max(0, count);
 	},
+	reset() {
+		pendingCount = 0;
+		pendingItems = [];
+		loading = false;
+	},
 	async refresh() {
 		loading = true;
 		try {

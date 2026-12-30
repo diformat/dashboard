@@ -152,10 +152,17 @@
 		mobileDrawerOpen = false;
 	}
 
+	function closePasswordModal() {
+		showPasswordModal = false;
+		currentPassword = '';
+		newPassword = '';
+	}
+
 	function handleWindowKeydown(e: KeyboardEvent) {
 		if (e.key === 'Escape') {
 			notifOpen = false;
 			mobileDrawerOpen = false;
+			if (showPasswordModal) closePasswordModal();
 		}
 	}
 
@@ -172,6 +179,7 @@
 	}
 
 	function handleLogout() {
+		inbox.reset();
 		auth.logout();
 		goto('/login');
 	}
@@ -182,9 +190,7 @@
 		try {
 			await api.changePassword(currentPassword, newPassword);
 			toast.success('Password admin berhasil diperbarui');
-			currentPassword = '';
-			newPassword = '';
-			showPasswordModal = false;
+			closePasswordModal();
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : 'Gagal mengganti password');
 		} finally {
@@ -737,7 +743,7 @@
 				</div>
 
 				<!-- Popover Body -->
-				<div class="max-h-96 overflow-y-auto divide-y" style="border-color: var(--border-hairline);">
+				<div class="max-h-[min(24rem,calc(100dvh-9rem))] overflow-y-auto divide-y" style="border-color: var(--border-hairline);">
 					{#if popoverEntries.length === 0}
 						<div class="p-6 text-center space-y-1.5">
 							<CheckCircle2 class="h-7 w-7 mx-auto text-emerald-500" />
@@ -898,7 +904,7 @@
 				<h2 id="pwd-modal-title" class="text-base font-extrabold" style="color: var(--ink-primary);">
 					Ubah Password Admin
 				</h2>
-				<button type="button" onclick={() => (showPasswordModal = false)} class="btn-ghost p-1.5" aria-label="Tutup">
+				<button type="button" onclick={closePasswordModal} class="btn-ghost p-1.5" aria-label="Tutup">
 					<X class="h-4 w-4" />
 				</button>
 			</div>
@@ -916,7 +922,7 @@
 					<input id="new-pwd" type="password" minlength="8" class="archival-input" bind:value={newPassword} required />
 				</div>
 				<div class="flex justify-end gap-2 pt-2">
-					<button type="button" onclick={() => (showPasswordModal = false)} class="btn-ghost">
+					<button type="button" onclick={closePasswordModal} class="btn-ghost">
 						Batal
 					</button>
 					<button type="submit" class="btn-cobalt" disabled={savingPassword}>

@@ -15,8 +15,10 @@ use uuid::Uuid;
 
 use crate::{
     agents::{
-        permission_payload_for_quote, run_agent1_guideline_and_quote, run_agent2_draft_sections,
-        run_agent2_outline, run_agent3_qa_review, run_flywheel_anonymizer, OrderAgentInput,
+        collect_outline_confirmation_items, collect_qa_confirmation_items,
+        compose_confirmation_checklist_wa, permission_payload_for_quote, reconcile_wa_reply_draft,
+        run_agent1_guideline_and_quote, run_agent2_draft_sections, run_agent2_outline,
+        run_agent3_qa_review, run_flywheel_anonymizer, OrderAgentInput, WaDraftContext,
     },
     auth::Principal,
     db::record_order_activity,
@@ -485,6 +487,50 @@ fn normalize_deadline(raw: &str) -> Result<String, AppError> {
     )))
 }
 
+fn sniff_order_image_bytes(bytes: &[u8]) -> Option<(&'static str, &'static str)> {
+    if bytes.len() >= 8 && bytes[0..8] == [0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A] {
+        return Some(("image/png", "png"));
+    }
+    if bytes.len() >= 3 && bytes[0..3] == [0xFF, 0xD8, 0xFF] {
+        return Some(("image/jpeg", "jpg"));
+    }
+    if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        return Some(("image/webp", "webp"));
+    }
+    if bytes.len() >= 6 && (&bytes[0..6] == b"GIF87a" || &bytes[0..6] == b"GIF89a") {
+        return Some(("image/gif", "gif"));
+    }
+    if bytes.len() >= 2 && &bytes[0..2] == b"BM" {
+        return Some(("image/bmp", "bmp"));
+    }
+    if bytes.len() >= 12
+        && &bytes[4..8] == b"ftyp"
+        && (&bytes[8..12] == b"avif" || &bytes[8..12] == b"avis")
+    {
+        return Some(("image/avif", "avif"));
+    }
+    None
+}
+
+fn sanitize_ascii_disposition_filename(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| {
+            if c.is_ascii_graphic() && !matches!(c, '"' | '\\' | ';') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(120)
+        .collect();
+    if cleaned.is_empty() {
+        "document.docx".to_string()
+    } else {
+        cleaned
+    }
+}
+
 fn validate_order_upload(
     filename: &str,
     bytes: &[u8],
@@ -498,39 +544,87 @@ fn validate_order_upload(
             "File '{filename}' exceeds 15 MB limit"
         )));
     }
-    let ext = filename
-        .rsplit('.')
-        .next()
-        .map(str::to_lowercase)
+    let raw_ext = filename
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_lowercase())
         .unwrap_or_default();
 
+    if kind == "photo" {
+        let Some((mime, ext)) = sniff_order_image_bytes(bytes) else {
+            return Err(AppError::BadRequest(format!(
+                "File '{filename}' bukan gambar yang valid (PNG, JPEG/JFIF, WebP, GIF, BMP, atau AVIF)."
+            )));
+        };
+        return Ok((mime.to_string(), ext.to_string()));
+    }
+
     let allowed = match kind {
-        "raw_docx" => matches!(ext.as_str(), "docx" | "txt" | "md"),
-        "photo" => matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp"),
+        "raw_docx" => matches!(raw_ext.as_str(), "docx" | "txt" | "md"),
         "guideline" => matches!(
-            ext.as_str(),
-            "pdf" | "docx" | "txt" | "md" | "png" | "jpg" | "jpeg" | "webp"
+            raw_ext.as_str(),
+            "pdf"
+                | "docx"
+                | "txt"
+                | "md"
+                | "png"
+                | "jpg"
+                | "jpeg"
+                | "jfif"
+                | "webp"
+                | "gif"
+                | "bmp"
+                | "avif"
         ),
         _ => false,
     };
 
     if !allowed {
+        if kind == "guideline" {
+            if let Some((mime, ext)) = sniff_order_image_bytes(bytes) {
+                return Ok((mime.to_string(), ext.to_string()));
+            }
+        }
         return Err(AppError::BadRequest(format!(
-            "Unsupported file extension '.{ext}' for field '{kind}' ({filename})"
+            "Unsupported file extension '.{raw_ext}' for field '{kind}' ({filename})"
         )));
     }
 
-    let mime = match ext.as_str() {
-        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-        "pdf" => "application/pdf",
-        "txt" | "md" => "text/plain; charset=utf-8",
-        "png" => "image/png",
-        "jpg" | "jpeg" => "image/jpeg",
-        "webp" => "image/webp",
-        _ => "application/octet-stream",
+    if matches!(
+        raw_ext.as_str(),
+        "png" | "jpg" | "jpeg" | "jfif" | "webp" | "gif" | "bmp" | "avif"
+    ) {
+        let Some((mime, ext)) = sniff_order_image_bytes(bytes) else {
+            return Err(AppError::BadRequest(format!(
+                "File '{filename}' bukan gambar yang valid."
+            )));
+        };
+        return Ok((mime.to_string(), ext.to_string()));
+    }
+
+    if raw_ext == "docx" && (bytes.len() < 4 || &bytes[0..4] != b"PK\x03\x04") {
+        return Err(AppError::BadRequest(format!(
+            "File '{filename}' bukan arsip .docx (OOXML) yang valid."
+        )));
+    }
+
+    if raw_ext == "pdf" && (bytes.len() < 5 || &bytes[0..5] != b"%PDF-") {
+        return Err(AppError::BadRequest(format!(
+            "File '{filename}' bukan dokumen .pdf yang valid."
+        )));
+    }
+
+    let (mime, normalized_ext) = match raw_ext.as_str() {
+        "docx" => (
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "docx",
+        ),
+        "pdf" => ("application/pdf", "pdf"),
+        "txt" => ("text/plain; charset=utf-8", "txt"),
+        "md" => ("text/plain; charset=utf-8", "md"),
+        _ => ("application/octet-stream", raw_ext.as_str()),
     };
 
-    Ok((mime.to_string(), ext))
+    Ok((mime.to_string(), normalized_ext.to_string()))
 }
 
 async fn fetch_order_files_map(
@@ -970,7 +1064,10 @@ async fn create_order_internal(
 // ---------- Public Client Intake & Read Order Endpoints ----------
 
 pub fn normalize_phone_digits(raw: &str) -> String {
-    let digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    let mut digits: String = raw.chars().filter(|c| c.is_ascii_digit()).collect();
+    if let Some(rest) = digits.strip_prefix("00") {
+        digits = rest.to_string();
+    }
     if let Some(rest) = digits.strip_prefix("620") {
         format!("62{rest}")
     } else if let Some(rest) = digits.strip_prefix('0') {
@@ -1167,13 +1264,18 @@ pub async fn public_create_order(
     multipart: Multipart,
 ) -> Result<(StatusCode, Json<PublicOrderCreateResponse>), AppError> {
     let ip = crate::client_ip_from_headers(&headers);
-    if !state
-        .intake_rate_limiter
-        .check_and_record(&ip, state.config.public_intake_rate_limit_per_hour)
-    {
-        return Err(AppError::TooManyRequests(
-            "Terlalu banyak pengiriman order dari alamat IP ini. Coba lagi nanti.".to_string(),
-        ));
+    if let Err(retry_after_secs) = state.intake_rate_limiter.check_window(
+        "intake",
+        &ip,
+        state.config.public_intake_rate_limit_per_hour,
+        3600,
+    ) {
+        return Err(AppError::TooManyRequestsRetry {
+            message: format!(
+                "Terlalu banyak pengiriman order dari alamat IP ini. Silakan coba lagi dalam {retry_after_secs} detik."
+            ),
+            retry_after_secs,
+        });
     }
 
     let detail =
@@ -1358,7 +1460,25 @@ pub async fn list_orders(
     let apply_filters = |qb: &mut QueryBuilder<Sqlite>| {
         qb.push(" WHERE 1=1");
         if let Some(ref st) = status {
-            qb.push(" AND status = ").push_bind(st.clone());
+            if st == "active" {
+                qb.push(" AND status != 'completed_acc'");
+            } else if st.contains(',') {
+                let parts: Vec<&str> = st
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .collect();
+                if !parts.is_empty() {
+                    qb.push(" AND status IN (");
+                    let mut sep = qb.separated(", ");
+                    for p in parts {
+                        sep.push_bind(p.to_string());
+                    }
+                    sep.push_unseparated(")");
+                }
+            } else {
+                qb.push(" AND status = ").push_bind(st.clone());
+            }
         }
         if let Some(ref rt) = report_type {
             qb.push(" AND report_type = ").push_bind(rt.clone());
@@ -1501,6 +1621,9 @@ pub async fn update_order(
         .status
         .map(|s| s.as_str().to_string())
         .unwrap_or_else(|| old_status.clone());
+    if old_status != new_status {
+        principal.require_admin()?;
+    }
     let raw_notes = payload.raw_notes.unwrap_or(existing.raw_notes);
     let guideline_text = payload.guideline_text.unwrap_or(existing.guideline_text);
     let source_changed = raw_notes != existing_snapshot.raw_notes
@@ -1577,8 +1700,16 @@ pub async fn update_order(
         )
         .await?;
 
-        // Keep Inbox Permission synced if changed directly from Order page
-        if new_status == "quoted" {
+        // Keep Inbox Permission synced across all passed stages when changed directly
+        if matches!(
+            new_status.as_str(),
+            "quoted"
+                | "outline_approval"
+                | "drafting"
+                | "qa_review"
+                | "ready_to_send"
+                | "completed_acc"
+        ) {
             auto_resolve_pending_permissions(
                 &mut *tx,
                 "order",
@@ -1589,7 +1720,11 @@ pub async fn update_order(
                 Some("Approved directly from Order page"),
             )
             .await?;
-        } else if new_status == "drafting" {
+        }
+        if matches!(
+            new_status.as_str(),
+            "drafting" | "qa_review" | "ready_to_send" | "completed_acc"
+        ) {
             auto_resolve_pending_permissions(
                 &mut *tx,
                 "order",
@@ -1600,7 +1735,8 @@ pub async fn update_order(
                 Some("Approved directly from Order page"),
             )
             .await?;
-        } else if new_status == "ready_to_send" {
+        }
+        if matches!(new_status.as_str(), "ready_to_send" | "completed_acc") {
             auto_resolve_pending_permissions(
                 &mut *tx,
                 "order",
@@ -1711,18 +1847,30 @@ pub async fn add_order_files(
     let row = fetch_order_row(&state, &id).await?;
     let (actor_type, actor_id, actor_label) = principal.actor_tuple();
 
-    let mut raw_docx_changed = false;
-    let mut guideline_append = String::new();
-    let mut added_count = 0usize;
-    let now = Utc::now().to_rfc3339();
+    let existing_client_count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM order_files WHERE order_id = ? AND file_kind != 'qa_preview'",
+    )
+    .bind(&id)
+    .fetch_one(&state.pool)
+    .await?;
 
+    struct PendingUpload {
+        kind: &'static str,
+        filename: String,
+        bytes: Vec<u8>,
+        mime_type: String,
+        ext: String,
+        extracted_text: String,
+    }
+
+    let mut pending: Vec<PendingUpload> = Vec::new();
     while let Some(field) = multipart
         .next_field()
         .await
         .map_err(|e| AppError::BadRequest(format!("Failed reading multipart field: {e}")))?
     {
         let name = field.name().unwrap_or("").to_string();
-        let kind = match name.as_str() {
+        let kind: &'static str = match name.as_str() {
             "raw_docx" => "raw_docx",
             "photos" | "photo" => "photo",
             "guideline_file" | "guideline" => "guideline",
@@ -1738,69 +1886,167 @@ pub async fn add_order_files(
             continue;
         }
         let (mime_type, ext) = validate_order_upload(&filename, &bytes, kind)?;
+        if (existing_client_count as usize) + pending.len() >= MAX_ORDER_FILES {
+            return Err(AppError::BadRequest(format!(
+                "Maximum {MAX_ORDER_FILES} files per order"
+            )));
+        }
+        let extracted_text = if kind == "raw_docx" || kind == "guideline" {
+            extract_text_from_upload(&bytes, &filename, &mime_type)
+        } else {
+            String::new()
+        };
+        pending.push(PendingUpload {
+            kind,
+            filename,
+            bytes,
+            mime_type,
+            ext,
+            extracted_text,
+        });
+    }
 
-        if kind == "raw_docx" {
-            raw_docx_changed = true;
-        } else if kind == "guideline" {
-            let txt = extract_text_from_upload(&bytes, &filename, &mime_type);
-            if !txt.is_empty() {
-                guideline_append.push_str(&format!("\n\n{txt}"));
+    if pending.is_empty() {
+        return Ok(Json(fetch_order_detail(&state, &id).await?));
+    }
+
+    let raw_docx_changed = pending.iter().any(|u| u.kind == "raw_docx");
+    let mut guideline_append = String::new();
+    for u in &pending {
+        if u.kind == "guideline" {
+            let trimmed = u.extracted_text.trim();
+            if !trimmed.is_empty() {
+                guideline_append.push_str(&format!("\n\n{trimmed}"));
             }
         }
-
-        let fid = Uuid::now_v7().to_string();
-        let storage_key = format!("orders/{id}/{fid}.{ext}");
-        state
-            .storage
-            .put_object(&storage_key, bytes.clone(), &mime_type)
-            .await?;
-
-        sqlx::query(
-            "INSERT INTO order_files (id, order_id, file_kind, storage_key, filename, mime_type, size_bytes, created_at) \
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-        )
-        .bind(&fid)
-        .bind(&id)
-        .bind(kind)
-        .bind(&storage_key)
-        .bind(&filename)
-        .bind(&mime_type)
-        .bind(bytes.len() as i64)
-        .bind(&now)
-        .execute(&state.pool)
-        .await?;
-        added_count += 1;
     }
 
+    // Read existing raw_docx texts before opening the SQLite write transaction.
+    let mut raw_docx_chunks: Vec<String> = Vec::new();
     if raw_docx_changed {
-        recompute_raw_docx_extracted_text(&state, &id).await?;
+        let existing_raw_docs: Vec<(String, String, String)> = sqlx::query_as(
+            "SELECT storage_key, filename, mime_type FROM order_files \
+             WHERE order_id = ? AND file_kind = 'raw_docx' ORDER BY created_at ASC",
+        )
+        .bind(&id)
+        .fetch_all(&state.pool)
+        .await?;
+        for (storage_key, filename, mime_type) in existing_raw_docs {
+            if let Ok(existing_bytes) = state.storage.get_object(&storage_key).await {
+                let txt = extract_text_from_upload(&existing_bytes, &filename, &mime_type);
+                let trimmed = txt.trim();
+                if !trimmed.is_empty() {
+                    raw_docx_chunks.push(trimmed.to_string());
+                }
+            }
+        }
+        for u in &pending {
+            if u.kind == "raw_docx" {
+                let trimmed = u.extracted_text.trim();
+                if !trimmed.is_empty() {
+                    raw_docx_chunks.push(trimmed.to_string());
+                }
+            }
+        }
     }
-    if !guideline_append.is_empty() {
-        let next_guide = format!("{}{}", row.guideline_text, guideline_append);
-        sqlx::query("UPDATE orders SET guideline_text = ?, updated_at = ? WHERE id = ?")
+
+    let mut uploaded: Vec<(String, String, &PendingUpload)> = Vec::with_capacity(pending.len());
+    for u in &pending {
+        let fid = Uuid::now_v7().to_string();
+        let storage_key = format!("orders/{id}/{fid}.{}", u.ext);
+        if let Err(err) = state
+            .storage
+            .put_object(&storage_key, u.bytes.clone(), &u.mime_type)
+            .await
+        {
+            for (_, key, _) in &uploaded {
+                let _ = state.storage.delete_object(key).await;
+            }
+            return Err(err);
+        }
+        uploaded.push((fid, storage_key, u));
+    }
+
+    let now = Utc::now().to_rfc3339();
+    let db_res: Result<(), AppError> = async {
+        let mut tx = state.pool.begin().await?;
+        for (fid, storage_key, u) in &uploaded {
+            sqlx::query(
+                "INSERT INTO order_files (id, order_id, file_kind, storage_key, filename, mime_type, size_bytes, created_at) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            )
+            .bind(fid)
+            .bind(&id)
+            .bind(u.kind)
+            .bind(storage_key)
+            .bind(&u.filename)
+            .bind(&u.mime_type)
+            .bind(u.bytes.len() as i64)
+            .bind(&now)
+            .execute(&mut *tx)
+            .await?;
+        }
+
+        if raw_docx_changed && !guideline_append.is_empty() {
+            let joined_raw = raw_docx_chunks.join("\n\n");
+            let next_guide = format!("{}{}", row.guideline_text, guideline_append);
+            sqlx::query(
+                "UPDATE orders SET raw_docx_extracted_text = ?, guideline_text = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&joined_raw)
             .bind(next_guide.trim())
             .bind(&now)
             .bind(&id)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await?;
-    } else if added_count > 0 && !raw_docx_changed {
-        sqlx::query("UPDATE orders SET updated_at = ? WHERE id = ?")
+        } else if raw_docx_changed {
+            let joined_raw = raw_docx_chunks.join("\n\n");
+            sqlx::query(
+                "UPDATE orders SET raw_docx_extracted_text = ?, updated_at = ? WHERE id = ?",
+            )
+            .bind(&joined_raw)
             .bind(&now)
             .bind(&id)
-            .execute(&state.pool)
+            .execute(&mut *tx)
             .await?;
-    }
+        } else if !guideline_append.is_empty() {
+            let next_guide = format!("{}{}", row.guideline_text, guideline_append);
+            sqlx::query("UPDATE orders SET guideline_text = ?, updated_at = ? WHERE id = ?")
+                .bind(next_guide.trim())
+                .bind(&now)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+        } else {
+            sqlx::query("UPDATE orders SET updated_at = ? WHERE id = ?")
+                .bind(&now)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+        }
 
-    record_order_activity(
-        &state.pool,
-        &id,
-        actor_type,
-        &actor_id,
-        &actor_label,
-        "files_added",
-        json!({ "added_count": added_count }),
-    )
-    .await?;
+        record_order_activity(
+            &mut *tx,
+            &id,
+            actor_type,
+            &actor_id,
+            &actor_label,
+            "files_added",
+            json!({ "added_count": uploaded.len() }),
+        )
+        .await?;
+
+        tx.commit().await?;
+        Ok(())
+    }
+    .await;
+
+    if let Err(err) = db_res {
+        for (_, key, _) in &uploaded {
+            let _ = state.storage.delete_object(key).await;
+        }
+        return Err(err);
+    }
 
     Ok(Json(fetch_order_detail(&state, &id).await?))
 }
@@ -1824,6 +2070,16 @@ pub async fn run_extract_quote(
 ) -> Result<Json<OrderDetailDto>, AppError> {
     principal.require_scope(ApiScope::OrdersWrite)?;
     let row = fetch_order_row(&state, &id).await?;
+    let current_status = OrderStatus::from_db(&row.status);
+    if !matches!(
+        current_status,
+        OrderStatus::IntakePending | OrderStatus::Quoted
+    ) {
+        return Err(AppError::Conflict(format!(
+            "Agent 1 (Extract & Quote) hanya bisa dijalankan pada status 'intake_pending' atau 'quoted' (saat ini '{}')",
+            current_status.as_str()
+        )));
+    }
     let files: Vec<OrderFileRow> = sqlx::query_as(
         "SELECT id, order_id, file_kind, storage_key, filename, mime_type, size_bytes, created_at \
          FROM order_files WHERE order_id = ?",
@@ -1964,6 +2220,16 @@ pub async fn run_generate_outline(
 ) -> Result<Json<OrderDetailDto>, AppError> {
     principal.require_scope(ApiScope::OrdersWrite)?;
     let row = fetch_order_row(&state, &id).await?;
+    let current_status = OrderStatus::from_db(&row.status);
+    if !matches!(
+        current_status,
+        OrderStatus::Quoted | OrderStatus::OutlineApproval
+    ) {
+        return Err(AppError::Conflict(format!(
+            "Agent 2 (Generate Outline) hanya bisa dijalankan pada status 'quoted' atau 'outline_approval' (saat ini '{}')",
+            current_status.as_str()
+        )));
+    }
     let files: Vec<OrderFileRow> = sqlx::query_as(
         "SELECT id, order_id, file_kind, storage_key, filename, mime_type, size_bytes, created_at \
          FROM order_files WHERE order_id = ?",
@@ -2009,14 +2275,39 @@ pub async fn run_generate_outline(
     .await;
 
     let outline_json = serde_json::to_string(&outline).unwrap_or_else(|_| "[]".to_string());
+    let outline_missing = collect_outline_confirmation_items(&outline);
+    let existing_quote: Option<QuoteEstimate> = row
+        .quote_estimate_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+    let ctx = WaDraftContext {
+        order_code: &row.order_code,
+        client_name: &row.client_name,
+        report_type: ReportType::from_db(&row.report_type),
+        package_type: PackageType::from_db(&row.package_type),
+    };
+    let synced_wa = reconcile_wa_reply_draft(
+        row.wa_reply_draft.as_deref(),
+        &ctx,
+        Some(&guideline),
+        existing_quote.as_ref(),
+        &outline_missing,
+    );
+    let missing_items_wa = compose_confirmation_checklist_wa(
+        &row.client_name,
+        &row.order_code,
+        &outline_missing,
+        "Outline BAB",
+    );
     let now = Utc::now().to_rfc3339();
     let (actor_type, actor_id, actor_label) = principal.actor_tuple();
 
     let mut tx = state.pool.begin().await?;
     sqlx::query(
-        "UPDATE orders SET outline_json = ?, status = 'outline_approval', updated_at = ? WHERE id = ?",
+        "UPDATE orders SET outline_json = ?, wa_reply_draft = ?, status = 'outline_approval', updated_at = ? WHERE id = ?",
     )
     .bind(&outline_json)
+    .bind(&synced_wa)
     .bind(&now)
     .bind(&id)
     .execute(&mut *tx)
@@ -2024,12 +2315,13 @@ pub async fn run_generate_outline(
 
     let perm_title = format!("Approval Outline: {} ({})", row.order_code, row.client_name);
     let perm_summary = format!(
-        "{} bagian/BAB (termasuk {} Romawi) menunggu approval sebelum build .docx.",
+        "{} bagian/BAB ({} Romawi, {} poin konfirmasi) menunggu approval sebelum build .docx.",
         outline.len(),
         outline
             .iter()
             .filter(|c| c.numbering_type == "roman")
-            .count()
+            .count(),
+        outline_missing.len()
     );
     let perm_payload = json!({
         "order_code": row.order_code,
@@ -2038,7 +2330,10 @@ pub async fn run_generate_outline(
         "report_type": row.report_type,
         "package_type": row.package_type,
         "generated_docx_filename": row.generated_docx_filename,
-        "chapters": outline
+        "needs_confirmation_count": outline_missing.len(),
+        "missing_items_wa": missing_items_wa,
+        "chapters": outline,
+        "outline": outline
     });
 
     upsert_pending_permission(
@@ -2200,7 +2495,8 @@ pub async fn run_build_docx(
     }
     sqlx::query(
         "UPDATE orders SET draft_sections_json = ?, generated_docx_key = ?, \
-         generated_docx_filename = ?, generated_docx_size_bytes = ?, updated_at = ? WHERE id = ?",
+         generated_docx_filename = ?, generated_docx_size_bytes = ?, qa_report_json = NULL, \
+         updated_at = ? WHERE id = ?",
     )
     .bind(&draft_json)
     .bind(&storage_key)
@@ -2265,7 +2561,10 @@ pub async fn download_order_docx(
         .unwrap_or_else(|| format!("Laporan_{}.docx", row.order_code));
     let bytes = state.storage.get_object(&key).await?;
 
-    let disp = format!("attachment; filename=\"{}\"", filename.replace('"', ""));
+    let disp = format!(
+        "attachment; filename=\"{}\"",
+        sanitize_ascii_disposition_filename(&filename)
+    );
     Ok((
         StatusCode::OK,
         [
@@ -2301,6 +2600,16 @@ pub async fn run_order_qa(
 ) -> Result<Json<OrderDetailDto>, AppError> {
     principal.require_scope(ApiScope::OrdersWrite)?;
     let row = fetch_order_row(&state, &id).await?;
+    let current_status = OrderStatus::from_db(&row.status);
+    if !matches!(
+        current_status,
+        OrderStatus::Drafting | OrderStatus::QaReview | OrderStatus::ReadyToSend
+    ) {
+        return Err(AppError::Conflict(format!(
+            "Agent 3 (QA Review) hanya bisa dijalankan pada status 'drafting', 'qa_review', atau 'ready_to_send' (saat ini '{}')",
+            current_status.as_str()
+        )));
+    }
 
     let guideline: ExtractedGuideline = row
         .extracted_guideline_json
@@ -2346,6 +2655,14 @@ pub async fn run_order_qa(
     )
     .await?;
 
+    let qa_missing = collect_qa_confirmation_items(&qa);
+    let missing_items_wa = compose_confirmation_checklist_wa(
+        &row.client_name,
+        &row.order_code,
+        &qa_missing,
+        "Audit QA Dokumen",
+    );
+
     let perm_title = format!("QA Review: {} — Skor {}/100", row.order_code, qa.score);
     let perm_payload = json!({
         "order_code": row.order_code,
@@ -2359,6 +2676,7 @@ pub async fn run_order_qa(
         "typos_count": qa.typos.len(),
         "consistency_issues": qa.term_consistency.len(),
         "confirmation_markers": qa.confirmation_markers.len(),
+        "missing_items_wa": missing_items_wa,
         "checklist": qa.checklist
     });
 
@@ -2655,7 +2973,7 @@ pub async fn upload_order_docx(
     }
     sqlx::query(
         "UPDATE orders SET generated_docx_key = ?, generated_docx_filename = ?, \
-         generated_docx_size_bytes = ?, updated_at = ? WHERE id = ?",
+         generated_docx_size_bytes = ?, qa_report_json = NULL, updated_at = ? WHERE id = ?",
     )
     .bind(&storage_key)
     .bind(&raw_filename)
@@ -2907,7 +3225,19 @@ pub async fn submit_worker_stage(
             let quote = payload.quote_estimate.ok_or_else(|| {
                 AppError::BadRequest("Field 'quote_estimate' wajib diisi".to_string())
             })?;
-            let wa_draft = payload.wa_reply_draft.unwrap_or_default();
+            let ctx = WaDraftContext {
+                order_code: &row.order_code,
+                client_name: &row.client_name,
+                report_type: ReportType::from_db(&row.report_type),
+                package_type: PackageType::from_db(&row.package_type),
+            };
+            let wa_draft = reconcile_wa_reply_draft(
+                payload.wa_reply_draft.as_deref(),
+                &ctx,
+                Some(&guideline),
+                Some(&quote),
+                &[],
+            );
 
             let guideline_json =
                 serde_json::to_string(&guideline).unwrap_or_else(|_| "{}".to_string());
@@ -3006,11 +3336,49 @@ pub async fn submit_worker_stage(
                 AppError::BadRequest("Field 'outline' wajib non-kosong".to_string())
             })?;
 
+            let outline_missing = collect_outline_confirmation_items(&outline);
+            let existing_guideline: Option<ExtractedGuideline> = row
+                .extracted_guideline_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok());
+            let existing_quote: Option<QuoteEstimate> = row
+                .quote_estimate_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok());
+            let ctx = WaDraftContext {
+                order_code: &row.order_code,
+                client_name: &row.client_name,
+                report_type: ReportType::from_db(&row.report_type),
+                package_type: PackageType::from_db(&row.package_type),
+            };
+            let synced_wa = reconcile_wa_reply_draft(
+                payload
+                    .wa_reply_draft
+                    .as_deref()
+                    .or(row.wa_reply_draft.as_deref()),
+                &ctx,
+                existing_guideline.as_ref(),
+                existing_quote.as_ref(),
+                &outline_missing,
+            );
+            let missing_items_wa = payload
+                .missing_items_wa
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    compose_confirmation_checklist_wa(
+                        &row.client_name,
+                        &row.order_code,
+                        &outline_missing,
+                        "Outline BAB",
+                    )
+                });
+
             let outline_json = serde_json::to_string(&outline).unwrap_or_else(|_| "[]".to_string());
             sqlx::query(
-                "UPDATE orders SET outline_json = ?, status = 'outline_approval', updated_at = ? WHERE id = ?",
+                "UPDATE orders SET outline_json = ?, wa_reply_draft = ?, status = 'outline_approval', updated_at = ? WHERE id = ?",
             )
             .bind(&outline_json)
+            .bind(&synced_wa)
             .bind(&now)
             .bind(&id)
             .execute(&mut *tx)
@@ -3033,8 +3401,9 @@ pub async fn submit_worker_stage(
                 .map(str::to_string)
                 .unwrap_or_else(|| {
                     format!(
-                        "{} bagian/BAB siap ditinjau. ACC untuk membuka tahap penyusunan & rakit .docx.",
-                        outline.len()
+                        "{} bagian/BAB siap ditinjau ({} poin konfirmasi). ACC untuk membuka tahap penyusunan & rakit .docx.",
+                        outline.len(),
+                        outline_missing.len()
                     )
                 });
 
@@ -3046,6 +3415,8 @@ pub async fn submit_worker_stage(
                 "package_type": row.package_type,
                 "generated_docx_filename": row.generated_docx_filename,
                 "chapter_count": outline.len(),
+                "needs_confirmation_count": outline_missing.len(),
+                "missing_items_wa": missing_items_wa,
                 "outline": outline,
                 "submitted_by": actor_label
             });
@@ -3102,7 +3473,21 @@ pub async fn submit_worker_stage(
                 .ok_or_else(|| AppError::BadRequest("Field 'qa_report' wajib diisi".to_string()))?;
 
             let preview_urls = if !payload.preview_urls.is_empty() {
-                payload.preview_urls
+                let mut validated = Vec::with_capacity(payload.preview_urls.len());
+                for raw_url in &payload.preview_urls {
+                    let trimmed = raw_url.trim();
+                    let parsed = url::Url::parse(trimmed).map_err(|_| {
+                        AppError::BadRequest(format!("URL preview QA tidak valid: '{trimmed}'"))
+                    })?;
+                    if !matches!(parsed.scheme(), "http" | "https") {
+                        return Err(AppError::BadRequest(format!(
+                            "URL preview QA harus memakai http:// atau https:// (ditemukan '{}')",
+                            parsed.scheme()
+                        )));
+                    }
+                    validated.push(trimmed.to_string());
+                }
+                validated
             } else {
                 let keys: Vec<(String,)> = sqlx::query_as(
                     "SELECT storage_key FROM order_files \
@@ -3187,6 +3572,19 @@ pub async fn submit_worker_stage(
                 .map(str::to_string)
                 .unwrap_or_else(|| qa_report.summary.clone());
 
+            let missing_items_wa = payload
+                .missing_items_wa
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| {
+                    let qa_missing = collect_qa_confirmation_items(&qa_report);
+                    compose_confirmation_checklist_wa(
+                        &row.client_name,
+                        &row.order_code,
+                        &qa_missing,
+                        "Audit QA Dokumen",
+                    )
+                });
+
             let perm_payload = json!({
                 "order_code": row.order_code,
                 "client_name": row.client_name,
@@ -3198,7 +3596,7 @@ pub async fn submit_worker_stage(
                 "passed": qa_report.passed,
                 "build_version": build_version,
                 "confirmation_markers_count": qa_report.confirmation_markers.len(),
-                "missing_items_wa": payload.missing_items_wa,
+                "missing_items_wa": missing_items_wa,
                 "preview_urls": preview_urls,
                 "qa_report": qa_report,
                 "submitted_by": actor_label
@@ -3603,39 +4001,61 @@ pub async fn transition_order_state(
         .bind(&id)
         .execute(&mut *tx)
         .await?;
-    } else if target_status == OrderStatus::Quoted {
-        auto_resolve_pending_permissions(
-            &mut *tx,
-            "order",
-            &id,
-            PermissionGateType::OrderQuote,
-            PermissionStatus::Approved,
-            &actor_label,
-            reason.as_deref().or(Some("Disetujui via ubah state order")),
-        )
-        .await?;
-    } else if target_status == OrderStatus::Drafting {
-        auto_resolve_pending_permissions(
-            &mut *tx,
-            "order",
-            &id,
-            PermissionGateType::OrderOutline,
-            PermissionStatus::Approved,
-            &actor_label,
-            reason.as_deref().or(Some("Disetujui via ubah state order")),
-        )
-        .await?;
-    } else if target_status == OrderStatus::ReadyToSend {
-        auto_resolve_pending_permissions(
-            &mut *tx,
-            "order",
-            &id,
-            PermissionGateType::OrderQa,
-            PermissionStatus::Approved,
-            &actor_label,
-            reason.as_deref().or(Some("Disetujui via ubah state order")),
-        )
-        .await?;
+    } else {
+        let approve_note = reason.as_deref().or(Some("Disetujui via ubah state order"));
+        if matches!(
+            target_status,
+            OrderStatus::Quoted
+                | OrderStatus::OutlineApproval
+                | OrderStatus::Drafting
+                | OrderStatus::QaReview
+                | OrderStatus::ReadyToSend
+                | OrderStatus::CompletedAcc
+        ) {
+            auto_resolve_pending_permissions(
+                &mut *tx,
+                "order",
+                &id,
+                PermissionGateType::OrderQuote,
+                PermissionStatus::Approved,
+                &actor_label,
+                approve_note,
+            )
+            .await?;
+        }
+        if matches!(
+            target_status,
+            OrderStatus::Drafting
+                | OrderStatus::QaReview
+                | OrderStatus::ReadyToSend
+                | OrderStatus::CompletedAcc
+        ) {
+            auto_resolve_pending_permissions(
+                &mut *tx,
+                "order",
+                &id,
+                PermissionGateType::OrderOutline,
+                PermissionStatus::Approved,
+                &actor_label,
+                approve_note,
+            )
+            .await?;
+        }
+        if matches!(
+            target_status,
+            OrderStatus::ReadyToSend | OrderStatus::CompletedAcc
+        ) {
+            auto_resolve_pending_permissions(
+                &mut *tx,
+                "order",
+                &id,
+                PermissionGateType::OrderQa,
+                PermissionStatus::Approved,
+                &actor_label,
+                approve_note,
+            )
+            .await?;
+        }
     }
 
     record_order_activity(
@@ -3697,7 +4117,7 @@ pub async fn download_order_revision_docx(
     let key = docx_key_opt
         .ok_or_else(|| AppError::NotFound("Revisi ini tidak memiliki file .docx".to_string()))?;
     let base_name = docx_name_opt.unwrap_or_else(|| "laporan.docx".to_string());
-    let filename = format!("v{rev_num}_{}", base_name.replace('"', ""));
+    let filename = sanitize_ascii_disposition_filename(&format!("v{rev_num}_{base_name}"));
 
     let bytes = state.storage.get_object(&key).await?;
     let disp = format!("attachment; filename=\"{filename}\"");

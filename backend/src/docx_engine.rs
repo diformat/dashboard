@@ -22,13 +22,28 @@ fn paper_size_twips(paper: &str) -> (u32, u32) {
 }
 
 fn xml_escape(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        let code = ch as u32;
+        // Strip disallowed XML 1.0 control chars (allow tab \x09, LF \x0A, CR \x0D).
+        if (code <= 0x08) || code == 0x0B || code == 0x0C || (0x0E..=0x1F).contains(&code) {
+            continue;
+        }
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&apos;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
+
+const MAX_DOCX_XML_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_PDF_STREAM_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_PDF_TOTAL_BYTES: usize = 8 * 1024 * 1024;
 
 /// Extracts readable paragraph text from a `.docx` ZIP archive (`word/document.xml`).
 pub fn extract_text_from_docx(bytes: &[u8]) -> Result<String, AppError> {
@@ -38,12 +53,18 @@ pub fn extract_text_from_docx(bytes: &[u8]) -> Result<String, AppError> {
 
     let mut xml_content = String::new();
     {
-        let mut doc_file = archive
+        let doc_file = archive
             .by_name("word/document.xml")
             .map_err(|_| AppError::BadRequest("Missing word/document.xml in .docx".to_string()))?;
-        doc_file
+        let mut limited = doc_file.take(MAX_DOCX_XML_BYTES + 1);
+        limited
             .read_to_string(&mut xml_content)
             .map_err(|e| AppError::BadRequest(format!("Failed reading word/document.xml: {e}")))?;
+        if xml_content.len() as u64 > MAX_DOCX_XML_BYTES {
+            return Err(AppError::BadRequest(
+                "word/document.xml exceeds maximum allowed extracted size (4 MB)".to_string(),
+            ));
+        }
     }
 
     let mut reader = Reader::from_str(&xml_content);
@@ -130,10 +151,11 @@ fn extract_text_from_pdf_best_effort(bytes: &[u8]) -> String {
     // Extract literal strings from raw PDF bytes
     collect_pdf_tj_strings(bytes, &mut chunks);
 
-    // Attempt to inflate FlateDecode streams
+    // Attempt to inflate FlateDecode streams with strict decompression caps
     let stream_marker = b"stream";
     let end_marker = b"endstream";
     let mut pos = 0;
+    let mut total_decompressed = 0usize;
     while let Some(rel) = find_subslice(&bytes[pos..], stream_marker) {
         let mut start = pos + rel + stream_marker.len();
         if bytes.get(start) == Some(&b'\r') && bytes.get(start + 1) == Some(&b'\n') {
@@ -143,9 +165,16 @@ fn extract_text_from_pdf_best_effort(bytes: &[u8]) -> String {
         }
         if let Some(end_rel) = find_subslice(&bytes[start..], end_marker) {
             let stream_data = bytes[start..start + end_rel].trim_ascii_end();
-            let mut decoder = ZlibDecoder::new(stream_data);
+            let decoder = ZlibDecoder::new(stream_data);
+            let mut limited = decoder.take(MAX_PDF_STREAM_BYTES + 1);
             let mut decompressed = Vec::new();
-            if decoder.read_to_end(&mut decompressed).is_ok() && decompressed.len() <= 2_000_000 {
+            if limited.read_to_end(&mut decompressed).is_ok()
+                && (decompressed.len() as u64) <= MAX_PDF_STREAM_BYTES
+            {
+                total_decompressed = total_decompressed.saturating_add(decompressed.len());
+                if total_decompressed > MAX_PDF_TOTAL_BYTES {
+                    break;
+                }
                 collect_pdf_tj_strings(&decompressed, &mut chunks);
             }
             pos = start + end_rel + end_marker.len();
@@ -710,5 +739,13 @@ mod tests {
         assert!(extracted.contains("BAB I PENDAHULUAN"));
         assert!(extracted.contains("1.1 Latar Belakang"));
         assert!(extracted.contains("PERLU KONFIRMASI KLIEN"));
+    }
+
+    #[test]
+    fn test_xml_escape_strips_control_chars() {
+        let escaped = xml_escape("A\x00B\x0CC\tD\nE\rF <tag> & \"q\"");
+        assert!(!escaped.contains('\x00'));
+        assert!(!escaped.contains('\x0C'));
+        assert!(escaped.contains("ABC\tD\nE\rF &lt;tag&gt; &amp; &quot;q&quot;"));
     }
 }

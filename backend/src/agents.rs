@@ -78,6 +78,7 @@ pub async fn run_agent1_guideline_and_quote(
     input: &OrderAgentInput<'_>,
 ) -> Agent1Result {
     let mut guideline = extract_guideline_deterministic(input);
+    let deterministic_missing = guideline.missing_materials.clone();
     let mut used_llm = false;
     let mut llm_wa_draft: Option<String> = None;
 
@@ -86,6 +87,7 @@ pub async fn run_agent1_guideline_and_quote(
 Ekstrak aturan panduan format laporan menjadi JSON valid dengan key: \
 margin_cm {top,left,bottom,right}, paper_size, font_family, font_size, line_spacing, \
 roman_sections[], arabic_start_chapter, required_chapters[], missing_materials[], wa_reply_draft. \
+Jika missing_materials tidak kosong, WA draft WAJIB mencantumkan kekurangan tersebut dan DILARANG menulis 'udah lengkap' atau 'sudah lengkap'. \
 DILARANG memakai kata 'joki'. Gunakan bahasa Indonesia santai & suportif (lu/kita).";
         let usr = format!(
             "Order: {}\nJenis: {}\nPaket: {}\nGuideline:\n{}\nCatatan:\n{}\nJumlah foto: {}\nAda docx mentah: {}",
@@ -127,16 +129,35 @@ DILARANG memakai kata 'joki'. Gunakan bahasa Indonesia santai & suportif (lu/kit
                 guideline.required_chapters = req;
             }
             if let Some(miss) = parsed.missing_materials {
-                guideline.missing_materials = miss;
+                let objective: Vec<String> = deterministic_missing
+                    .into_iter()
+                    .filter(|m| {
+                        let ml = m.to_lowercase();
+                        ml.contains("buku panduan")
+                            || ml.contains("terlalu singkat")
+                            || ml.contains("belum diunggah untuk paket rapi")
+                    })
+                    .collect();
+                guideline.missing_materials = merge_missing_items(&miss, &objective);
             }
             llm_wa_draft = parsed.wa_reply_draft.filter(|s| !s.trim().is_empty());
         }
     }
 
     let quote = calculate_quote(input, &guideline);
-    let wa_reply_draft = llm_wa_draft
-        .map(|s| sanitize_forbidden_word(&s))
-        .unwrap_or_else(|| compose_wa_reply_draft(input, &guideline, &quote));
+    let ctx = WaDraftContext {
+        order_code: input.order_code,
+        client_name: input.client_name,
+        report_type: input.report_type,
+        package_type: input.package_type,
+    };
+    let wa_reply_draft = reconcile_wa_reply_draft(
+        llm_wa_draft.as_deref(),
+        &ctx,
+        Some(&guideline),
+        Some(&quote),
+        &[],
+    );
 
     Agent1Result {
         guideline,
@@ -149,13 +170,17 @@ DILARANG memakai kata 'joki'. Gunakan bahasa Indonesia santai & suportif (lu/kit
 fn extract_guideline_deterministic(input: &OrderAgentInput<'_>) -> ExtractedGuideline {
     let combined = format!("{}\n{}", input.guideline_text, input.raw_notes);
     let lower = combined.to_lowercase();
+    let guideline_lower = input.guideline_text.to_lowercase();
+    let raw_notes_lower = input.raw_notes.to_lowercase();
 
-    let margin_cm = parse_margins(&lower).unwrap_or(MarginCm {
-        top: 4.0,
-        left: 4.0,
-        bottom: 3.0,
-        right: 3.0,
-    });
+    let margin_cm = parse_margins(&guideline_lower)
+        .or_else(|| parse_margins(&raw_notes_lower))
+        .unwrap_or(MarginCm {
+            top: 4.0,
+            left: 4.0,
+            bottom: 3.0,
+            right: 3.0,
+        });
 
     let paper_size = if lower.contains("f4") || lower.contains("folio") {
         "F4".to_string()
@@ -196,6 +221,9 @@ fn extract_guideline_deterministic(input: &OrderAgentInput<'_>) -> ExtractedGuid
         .cloned()
         .unwrap_or_else(|| "BAB I PENDAHULUAN".to_string());
 
+    let combined_notes =
+        format!("{}\n{}", input.raw_notes, input.raw_docx_extracted_text).to_lowercase();
+
     let mut missing_materials = Vec::new();
     if input.guideline_text.trim().is_empty() && !input.has_guideline_file {
         missing_materials.push(
@@ -216,10 +244,49 @@ fn extract_guideline_deterministic(input: &OrderAgentInput<'_>) -> ExtractedGuid
             "Foto dokumentasi kegiatan belum dilampirkan (opsional untuk lampiran/Daftar Gambar)"
                 .to_string(),
         );
+    } else if !has_any_keyword(
+        &combined_notes,
+        &["caption", "keterangan foto", "gambar 1", "foto 1"],
+    ) {
+        missing_materials.push(format!(
+            "Caption/keterangan tanggal untuk {} foto kegiatan yang dilampirkan",
+            input.photo_filenames.len()
+        ));
     }
-    if !lower.contains("pengesahan") && !lower.contains("pembimbing") {
+    let has_supervisor = has_any_keyword(&combined_notes, &["pembimbing", "dosen", "kepala"]);
+    let has_supervisor_id = has_any_keyword(&combined_notes, &["nip", "nuptk", "nidn"]);
+    if !(has_supervisor && has_supervisor_id) {
         missing_materials.push(
-            "Data nama pembimbing/penandatangan halaman pengesahan belum tercantum".to_string(),
+            "Nama & NIP/NUPTK pembimbing / penandatangan halaman pengesahan belum lengkap"
+                .to_string(),
+        );
+    }
+    if matches!(
+        input.report_type,
+        ReportType::Pkl | ReportType::Kkn | ReportType::Lpj
+    ) && !has_any_keyword(&combined_notes, &["alamat", "struktur", "visi", "profil"])
+    {
+        missing_materials.push(
+            "Profil singkat, alamat lengkap, & struktur instansi/lokasi belum tercantum"
+                .to_string(),
+        );
+    }
+    if input.report_type == ReportType::Lpj
+        && !has_any_keyword(
+            &combined_notes,
+            &[
+                "anggaran",
+                "rp ",
+                "biaya",
+                "pengeluaran",
+                "pemasukan",
+                "nota",
+            ],
+        )
+    {
+        missing_materials.push(
+            "Rincian nominal realisasi anggaran & bukti nota transaksi belum dilampirkan"
+                .to_string(),
         );
     }
 
@@ -236,9 +303,19 @@ fn extract_guideline_deterministic(input: &OrderAgentInput<'_>) -> ExtractedGuid
     }
 }
 
+fn has_any_keyword(haystack_lower: &str, keywords: &[&str]) -> bool {
+    keywords.iter().any(|kw| haystack_lower.contains(kw))
+}
+
 fn parse_margins(lower: &str) -> Option<MarginCm> {
-    // Pattern 1: "4-4-3-3" or "4 - 4 - 3 - 3" or "4,4,3,3" near margin or anywhere valid
-    let tokens: Vec<&str> = lower
+    // Pattern 1: "4-4-3-3" or "4 - 4 - 3 - 3" or "4,4,3,3"
+    let compact = lower
+        .replace(" - ", "-")
+        .replace(" -", "-")
+        .replace("- ", "-")
+        .replace(" , ", ",")
+        .replace(", ", ",");
+    let tokens: Vec<&str> = compact
         .split(|c: char| !c.is_ascii_digit() && c != '.' && c != '-' && c != ',')
         .filter(|s| !s.is_empty())
         .collect();
@@ -276,9 +353,29 @@ fn parse_margins(lower: &str) -> Option<MarginCm> {
     None
 }
 
+fn is_word_boundary_match(text: &str, start: usize, len: usize) -> bool {
+    let before_ok = text[..start]
+        .chars()
+        .next_back()
+        .map(|c| !c.is_alphanumeric())
+        .unwrap_or(true);
+    let after_ok = text[start + len..]
+        .chars()
+        .next()
+        .map(|c| !c.is_alphanumeric())
+        .unwrap_or(true);
+    before_ok && after_ok
+}
+
 fn extract_number_after_keyword(text: &str, keywords: &[&str]) -> Option<f64> {
     for kw in keywords {
-        if let Some(idx) = text.find(kw) {
+        let mut search_from = 0usize;
+        while let Some(rel) = text[search_from..].find(kw) {
+            let idx = search_from + rel;
+            search_from = idx + kw.len();
+            if !is_word_boundary_match(text, idx, kw.len()) {
+                continue;
+            }
             let slice = &text[idx + kw.len()..];
             let limited: String = slice.chars().take(18).collect();
             let mut num = String::new();
@@ -483,11 +580,175 @@ pub fn calculate_quote(
     }
 }
 
-fn compose_wa_reply_draft(
-    input: &OrderAgentInput<'_>,
+pub struct WaDraftContext<'a> {
+    pub order_code: &'a str,
+    pub client_name: &'a str,
+    pub report_type: ReportType,
+    pub package_type: PackageType,
+}
+
+fn normalize_item_key(s: &str) -> String {
+    s.to_lowercase()
+        .chars()
+        .filter(|c| c.is_alphanumeric() || c.is_whitespace())
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn core_item_text(s: &str) -> &str {
+    s.rsplit_once(": ")
+        .map(|(_, tail)| tail)
+        .unwrap_or(s)
+        .trim()
+}
+
+pub fn merge_missing_items(primary: &[String], extra: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+
+    for raw in primary.iter().chain(extra.iter()) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = normalize_item_key(trimmed);
+        let core_key = normalize_item_key(core_item_text(trimmed));
+        if key.is_empty() {
+            continue;
+        }
+        let dup = keys.iter().any(|existing| {
+            existing == &key
+                || (core_key.len() >= 12 && existing.contains(&core_key))
+                || (existing.len() >= 12 && key.contains(existing.as_str()))
+        });
+        if !dup {
+            keys.push(key);
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+pub fn collect_outline_confirmation_items(outline: &[OutlineChapter]) -> Vec<String> {
+    let mut raw_items = Vec::new();
+    for ch in outline {
+        for sub in &ch.subsections {
+            let prefix = if sub.title.trim().is_empty() {
+                ch.title.trim()
+            } else {
+                sub.title.trim()
+            };
+            for item in &sub.needs_confirmation_items {
+                let cleaned = item.trim();
+                if cleaned.is_empty() {
+                    continue;
+                }
+                let formatted = if !prefix.is_empty()
+                    && !cleaned.to_lowercase().contains(&prefix.to_lowercase())
+                {
+                    format!("{prefix}: {cleaned}")
+                } else {
+                    cleaned.to_string()
+                };
+                raw_items.push(formatted);
+            }
+        }
+    }
+    merge_missing_items(&raw_items, &[])
+}
+
+pub fn collect_qa_confirmation_items(qa: &QaReport) -> Vec<String> {
+    let mut raw_items = Vec::new();
+    for marker in &qa.confirmation_markers {
+        let mut body = marker.issue.trim();
+        if let Some(rest) = body
+            .strip_prefix("[PERLU KONFIRMASI KLIEN:")
+            .or_else(|| body.strip_prefix("[PERLU KONFIRMASI KLIEN"))
+        {
+            body = rest.trim().trim_end_matches(']').trim();
+        }
+        if body.is_empty() {
+            continue;
+        }
+        let loc = marker.location.trim();
+        let formatted = if !loc.is_empty() && !body.to_lowercase().contains(&loc.to_lowercase()) {
+            format!("{loc}: {body}")
+        } else {
+            body.to_string()
+        };
+        raw_items.push(formatted);
+    }
+    merge_missing_items(&raw_items, &[])
+}
+
+pub fn wa_draft_claims_complete(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    [
+        "udah lengkap",
+        "sudah lengkap",
+        "bahan utama lengkap",
+        "semua bahan lengkap",
+        "semua data lengkap",
+        "data udah lengkap",
+        "data sudah lengkap",
+        "tidak ada bahan yang kurang",
+        "nggak ada yang kurang",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+}
+
+fn format_missing_bullets(items: &[String], max_items: usize) -> String {
+    let mut lines: Vec<String> = items
+        .iter()
+        .take(max_items)
+        .map(|m| format!("- {m}"))
+        .collect();
+    if items.len() > max_items {
+        lines.push(format!(
+            "- ...dan {} poin konfirmasi lainnya",
+            items.len() - max_items
+        ));
+    }
+    lines.join("\n")
+}
+
+pub fn compose_confirmation_checklist_wa(
+    client_name: &str,
+    order_code: &str,
+    items: &[String],
+    stage_label: &str,
+) -> Option<String> {
+    let cleaned = merge_missing_items(items, &[]);
+    if cleaned.is_empty() {
+        return None;
+    }
+    let numbered: Vec<String> = cleaned
+        .iter()
+        .take(15)
+        .enumerate()
+        .map(|(i, item)| format!("{}. {item}", i + 1))
+        .collect();
+    let tail = if cleaned.len() > 15 {
+        format!("\n...dan {} poin lainnya.", cleaned.len() - 15)
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "Halo kak {client_name}! Update order {order_code} ({stage_label}) — biar dokumen nggak ada bagian kosong/tanda kuning, boleh bantu konfirmasi poin berikut ya:\n{}{tail}\n\nBales langsung di sini aja ya kak, nanti langsung kita masukin ke dokumen!",
+        numbered.join("\n")
+    ))
+}
+
+pub fn compose_wa_reply_draft_from_ctx(
+    ctx: &WaDraftContext<'_>,
     guideline: &ExtractedGuideline,
     quote: &QuoteEstimate,
+    extra_missing: &[String],
 ) -> String {
+    let all_missing = merge_missing_items(&guideline.missing_materials, extra_missing);
     let margin_str = format!(
         "{}-{}-{}-{} cm",
         guideline.margin_cm.top,
@@ -495,18 +756,12 @@ fn compose_wa_reply_draft(
         guideline.margin_cm.bottom,
         guideline.margin_cm.right
     );
-    let missing_block = if guideline.missing_materials.is_empty() {
+    let missing_block = if all_missing.is_empty() {
         "Semua bahan utama udah lengkap nih, siap langsung kita gas susun outline!".to_string()
     } else {
-        let items: Vec<String> = guideline
-            .missing_materials
-            .iter()
-            .take(4)
-            .map(|m| format!("- {m}"))
-            .collect();
         format!(
-            "Biar hasilnya makin presisi, boleh bantu kirim bahan yang masih kurang ini ya:\n{}",
-            items.join("\n")
+            "Biar hasilnya makin presisi & nggak ada bagian yang masih kosong, boleh bantu kirim/konfirmasi data berikut ya:\n{}",
+            format_missing_bullets(&all_missing, 10)
         )
     };
 
@@ -520,22 +775,121 @@ Panduan format laporan {} ({}) udah kita cek nih:\n\
 Estimasi biaya ({}, ~{} hal, {}): Rp {}\n\n\
 {}\n\n\
 Kalau udah cocok, balas \"GAS\" ya biar kita langsung buatin outline BAB-nya buat dicek bareng sebelum masuk tahap formatin dokumen. Santai aja, semua dicek manusia & revisi sampai rapi!",
-        input.client_name,
-        input.order_code,
-        input.report_type.label(),
-        input.package_type.label(),
+        ctx.client_name,
+        ctx.order_code,
+        ctx.report_type.label(),
+        ctx.package_type.label(),
         guideline.paper_size,
         margin_str,
         guideline.font_family,
         guideline.font_size,
         guideline.line_spacing,
         guideline.roman_sections.join(", "),
-        input.package_type.label(),
+        ctx.package_type.label(),
         quote.estimated_pages,
         quote.urgency_level,
         format_idr_plain(quote.total_price_idr),
         missing_block
     )
+}
+
+#[allow(dead_code)]
+fn compose_wa_reply_draft(
+    input: &OrderAgentInput<'_>,
+    guideline: &ExtractedGuideline,
+    quote: &QuoteEstimate,
+) -> String {
+    let ctx = WaDraftContext {
+        order_code: input.order_code,
+        client_name: input.client_name,
+        report_type: input.report_type,
+        package_type: input.package_type,
+    };
+    compose_wa_reply_draft_from_ctx(&ctx, guideline, quote, &[])
+}
+
+pub fn reconcile_wa_reply_draft(
+    raw_draft: Option<&str>,
+    ctx: &WaDraftContext<'_>,
+    guideline: Option<&ExtractedGuideline>,
+    quote: Option<&QuoteEstimate>,
+    extra_missing: &[String],
+) -> String {
+    let primary_missing = guideline
+        .map(|g| g.missing_materials.as_slice())
+        .unwrap_or(&[]);
+    let all_missing = merge_missing_items(primary_missing, extra_missing);
+
+    let cleaned = raw_draft
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(sanitize_forbidden_word);
+
+    let Some(draft) = cleaned else {
+        if let (Some(g), Some(q)) = (guideline, quote) {
+            return compose_wa_reply_draft_from_ctx(ctx, g, q, extra_missing);
+        }
+        return compose_confirmation_checklist_wa(
+            ctx.client_name,
+            ctx.order_code,
+            &all_missing,
+            "Konfirmasi Data",
+        )
+        .unwrap_or_default();
+    };
+
+    if all_missing.is_empty() {
+        return draft;
+    }
+
+    if wa_draft_claims_complete(&draft) {
+        if let (Some(g), Some(q)) = (guideline, quote) {
+            return compose_wa_reply_draft_from_ctx(ctx, g, q, extra_missing);
+        }
+        let filtered_lines: Vec<&str> = draft
+            .lines()
+            .filter(|line| !wa_draft_claims_complete(line))
+            .collect();
+        let base = filtered_lines.join("\n").trim().to_string();
+        let block = format!(
+            "Biar hasilnya makin presisi & nggak ada bagian yang masih kosong, boleh bantu kirim/konfirmasi data berikut ya:\n{}",
+            format_missing_bullets(&all_missing, 10)
+        );
+        return if base.is_empty() {
+            block
+        } else {
+            format!("{base}\n\n{block}")
+        };
+    }
+
+    // Regenerate auto-composed template cleanly when extra items arrive so bullets stay tidy.
+    if let (Some(g), Some(q)) = (guideline, quote) {
+        if draft.contains("Makasih udah order di diformat.id") {
+            return compose_wa_reply_draft_from_ctx(ctx, g, q, extra_missing);
+        }
+    }
+
+    let draft_norm = normalize_item_key(&draft);
+    let uncovered: Vec<String> = all_missing
+        .into_iter()
+        .filter(|item| {
+            let core = normalize_item_key(core_item_text(item));
+            if core.len() >= 10 {
+                !draft_norm.contains(&core)
+            } else {
+                !draft_norm.contains(&normalize_item_key(item))
+            }
+        })
+        .collect();
+
+    if uncovered.is_empty() {
+        draft
+    } else {
+        format!(
+            "{draft}\n\nData tambahan yang masih perlu dikonfirmasi sebelum lanjut:\n{}",
+            format_missing_bullets(&uncovered, 10)
+        )
+    }
 }
 
 // ============================================================
@@ -567,18 +921,30 @@ DILARANG mengarang fakta kegiatan yang tidak ada di input klien; taruh kekuranga
         }
     }
 
+    let combined_notes =
+        format!("{}\n{}", input.raw_notes, input.raw_docx_extracted_text).to_lowercase();
+    let has_supervisor = has_any_keyword(&combined_notes, &["pembimbing", "dosen", "kepala"]);
+    let has_supervisor_id = has_any_keyword(&combined_notes, &["nip", "nuptk", "nidn"]);
+    let has_pengesahan_date = has_any_keyword(&combined_notes, &["tanggal pengesahan", "disahkan"]);
+    let has_photo_caption = has_any_keyword(
+        &combined_notes,
+        &["caption", "keterangan foto", "gambar 1", "foto 1"],
+    );
+
     let mut chapters = Vec::new();
     for (idx, sec) in guideline.roman_sections.iter().enumerate() {
-        let needs = if sec.to_lowercase().contains("pengesahan") {
-            vec![
-                "Nama & NIP/NUPTK pembimbing / kepala program".to_string(),
-                "Tanggal pengesahan laporan".to_string(),
-            ]
-        } else if sec.to_lowercase().contains("kata pengantar") {
-            vec!["Pihak-pihak yang ingin disebutkan pada ucapan terima kasih".to_string()]
-        } else {
-            Vec::new()
-        };
+        let sec_lower = sec.to_lowercase();
+        let mut needs = Vec::new();
+        if sec_lower.contains("pengesahan") {
+            if !(has_supervisor && has_supervisor_id) {
+                needs.push("Nama & NIP/NUPTK pembimbing / kepala program".to_string());
+            }
+            if !has_pengesahan_date {
+                needs.push("Tanggal pengesahan laporan".to_string());
+            }
+        } else if sec_lower.contains("kata pengantar") && !combined_notes.contains("terima kasih") {
+            needs.push("Pihak-pihak yang ingin disebutkan pada ucapan terima kasih".to_string());
+        }
         chapters.push(OutlineChapter {
             number: idx + 1,
             title: sec.clone(),
@@ -604,6 +970,13 @@ DILARANG mengarang fakta kegiatan yang tidak ada di input klien; taruh kekuranga
     for (idx, ch_title) in guideline.required_chapters.iter().enumerate() {
         let upper = ch_title.to_uppercase();
         let (subsections, _) = if upper.contains("PENDAHULUAN") {
+            let mut needs_bg = Vec::new();
+            if !combined_notes.contains("tujuan") {
+                needs_bg.push(
+                    "Tujuan resmi dari sekolah/kampus atau instansi jika belum tercantum"
+                        .to_string(),
+                );
+            }
             (
                 vec![
                     OutlineSubsection {
@@ -612,10 +985,7 @@ DILARANG mengarang fakta kegiatan yang tidak ada di input klien; taruh kekuranga
                             format!("Konteks pelaksanaan kegiatan {}", input.report_type.label()),
                             "Alasan pemilihan lokasi/topik berdasarkan catatan klien".to_string(),
                         ],
-                        needs_confirmation_items: vec![
-                            "Tujuan resmi dari sekolah/kampus atau instansi jika belum tercantum"
-                                .to_string(),
-                        ],
+                        needs_confirmation_items: needs_bg,
                     },
                     OutlineSubsection {
                         title: "1.2 Tujuan dan Manfaat".to_string(),
@@ -632,26 +1002,43 @@ DILARANG mengarang fakta kegiatan yang tidak ada di input klien; taruh kekuranga
             || upper.contains("GAMBARAN")
             || upper.contains("RENCANA")
         {
+            let needs_prof =
+                if has_any_keyword(&combined_notes, &["alamat", "struktur", "visi", "profil"]) {
+                    Vec::new()
+                } else {
+                    vec!["Alamat lengkap, struktur organisasi, dan profil resmi lokasi".to_string()]
+                };
             (
                 vec![OutlineSubsection {
                     title: format!("{}.1 Profil / Gambaran Umum", idx + 1),
                     bullet_points: vec![
                         "Sejarah singkat, visi-misi, dan struktur organisasi/lokasi".to_string(),
                     ],
-                    needs_confirmation_items: vec![
-                        "Alamat lengkap, struktur organisasi, dan profil resmi lokasi".to_string(),
-                    ],
+                    needs_confirmation_items: needs_prof,
                 }],
                 false,
             )
         } else if upper.contains("ANGGARAN") {
+            let needs_budget = if has_any_keyword(
+                &combined_notes,
+                &[
+                    "anggaran",
+                    "rp ",
+                    "biaya",
+                    "pengeluaran",
+                    "pemasukan",
+                    "nota",
+                ],
+            ) {
+                Vec::new()
+            } else {
+                vec!["Rincian nominal & bukti nota transaksi yang belum dilampirkan".to_string()]
+            };
             (
                 vec![OutlineSubsection {
                     title: format!("{}.1 Rekapitulasi Pemasukan & Pengeluaran", idx + 1),
                     bullet_points: vec!["Tabel realisasi anggaran berbasis nota klien".to_string()],
-                    needs_confirmation_items: vec![
-                        "Rincian nominal & bukti nota transaksi yang belum dilampirkan".to_string(),
-                    ],
+                    needs_confirmation_items: needs_budget,
                 }],
                 false,
             )
@@ -687,7 +1074,7 @@ DILARANG mengarang fakta kegiatan yang tidak ada di input klien; taruh kekuranga
                     "Logbook / catatan kegiatan harian untuk bab ini masih kosong".to_string(),
                 );
             }
-            if !input.photo_filenames.is_empty() {
+            if !input.photo_filenames.is_empty() && !has_photo_caption {
                 needs.push(format!(
                     "Caption/keterangan tanggal untuk {} foto lampiran",
                     input.photo_filenames.len()
@@ -1222,14 +1609,52 @@ DILARANG menyebut nama orang, sekolah/kampus, perusahaan, NIM/NIS, atau nomor WA
         .iter()
         .map(|p| scrub_field(p, &mut categories, &mut replacements))
         .collect();
+    tags = tags
+        .iter()
+        .map(|t| scrub_field(t, &mut categories, &mut replacements))
+        .filter(|t| {
+            let tl = t.to_lowercase();
+            !tl.contains("[klien]")
+                && !tl.contains("[kontak]")
+                && !tl.contains("[email]")
+                && !tl.contains("[id_disamarkan]")
+                && !tl.contains("[sekolah]")
+                && !tl.contains("[kampus]")
+                && !tl.contains("[instansi]")
+                && !tl.contains("[lokasi]")
+        })
+        .collect();
 
-    // Also scrub order_code reference if somehow present
-    let combined_check =
-        format!("{title} {hook} {angle} {}", outline_points.join(" ")).to_lowercase();
+    if !order_code.trim().is_empty() {
+        let scrub_code = |s: &str, reps: &mut usize| -> String {
+            let (out, n) = replace_case_insensitive(s, order_code.trim(), "[ORDER]");
+            *reps += n;
+            out
+        };
+        title = scrub_code(&title, &mut replacements);
+        hook = scrub_code(&hook, &mut replacements);
+        angle = scrub_code(&angle, &mut replacements);
+        outline_points = outline_points
+            .iter()
+            .map(|p| scrub_code(p, &mut replacements))
+            .collect();
+        tags = tags
+            .iter()
+            .map(|t| scrub_code(t, &mut replacements))
+            .filter(|t| !t.to_lowercase().contains("[order]"))
+            .collect();
+    }
+
+    let combined_check = format!(
+        "{title} {hook} {angle} {} {}",
+        outline_points.join(" "),
+        tags.join(" ")
+    )
+    .to_lowercase();
     let lower_name = client_name.trim().to_lowercase();
     if (!lower_name.is_empty() && lower_name.len() >= 3 && combined_check.contains(&lower_name))
         || (!client_wa.trim().is_empty() && combined_check.contains(client_wa.trim()))
-        || combined_check.contains(&order_code.to_lowercase())
+        || (!order_code.trim().is_empty() && combined_check.contains(&order_code.to_lowercase()))
     {
         final_clean = false;
     }
@@ -1272,7 +1697,7 @@ pub fn scrub_pii(text: &str, client_name: &str, client_wa: &str) -> (String, Vec
         }
     };
 
-    // 1. Exact client name & significant tokens (>= 3 chars)
+    // 1. Exact client name & significant tokens (>= 3 chars; word-bounded when short)
     let trimmed_name = client_name.trim();
     if !trimmed_name.is_empty() {
         let (next, n) = replace_case_insensitive(&out, trimmed_name, "[KLIEN]");
@@ -1282,8 +1707,12 @@ pub fn scrub_pii(text: &str, client_name: &str, client_wa: &str) -> (String, Vec
             mark_cat("nama_klien");
         }
         for token in trimmed_name.split_whitespace() {
-            if token.len() >= 3 {
-                let (next, n) = replace_case_insensitive(&out, token, "[KLIEN]");
+            if token.chars().count() >= 3 {
+                let (next, n) = if token.chars().count() <= 4 {
+                    replace_word_case_insensitive(&out, token, "[KLIEN]")
+                } else {
+                    replace_case_insensitive(&out, token, "[KLIEN]")
+                };
                 if n > 0 {
                     out = next;
                     count += n;
@@ -1293,7 +1722,7 @@ pub fn scrub_pii(text: &str, client_name: &str, client_wa: &str) -> (String, Vec
         }
     }
 
-    // 2. Client WA & digit-normalized phone
+    // 2. Client WA & digit-normalized phone (including space/hyphen separated)
     let wa_trim = client_wa.trim();
     if !wa_trim.is_empty() {
         let (next, n) = replace_case_insensitive(&out, wa_trim, "[KONTAK]");
@@ -1313,7 +1742,14 @@ pub fn scrub_pii(text: &str, client_name: &str, client_wa: &str) -> (String, Vec
         }
     }
 
-    // 3. Institution / company prefixes line-segment scrubber
+    let (next_spaced, spaced_n) = scrub_spaced_phone_numbers(&out);
+    if spaced_n > 0 {
+        out = next_spaced;
+        count += spaced_n;
+        mark_cat("kontak_wa");
+    }
+
+    // 3. Institution / company prefixes line-segment scrubber (word-bounded)
     let prefixes: &[(&str, &str, &str)] = &[
         ("SMKN ", "[SEKOLAH]", "sekolah_kampus"),
         ("SMK ", "[SEKOLAH]", "sekolah_kampus"),
@@ -1381,15 +1817,125 @@ pub fn scrub_pii(text: &str, client_name: &str, client_wa: &str) -> (String, Vec
     (out, categories, count)
 }
 
+fn scrub_spaced_phone_numbers(input: &str) -> (String, usize) {
+    let mut result = String::with_capacity(input.len());
+    let mut count = 0usize;
+    let bytes = input.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let ch_start = i;
+        let prev_ok = input[..ch_start]
+            .chars()
+            .next_back()
+            .map(|c| !c.is_alphanumeric())
+            .unwrap_or(true);
+        let starts_phone = prev_ok
+            && (input[i..].starts_with("08")
+                || input[i..].starts_with("+62")
+                || input[i..].starts_with("628"));
+
+        if starts_phone {
+            let mut end = i;
+            let mut digits = 0usize;
+            for (rel, c) in input[i..].char_indices() {
+                if c.is_ascii_digit() {
+                    digits += 1;
+                    end = i + rel + c.len_utf8();
+                } else if c == '+' && rel == 0 {
+                    end = i + rel + c.len_utf8();
+                } else if matches!(c, ' ' | '-') {
+                    // Only continue if followed eventually by another digit within the same phone span
+                    let rest = &input[i + rel + c.len_utf8()..];
+                    if rest.starts_with(|nc: char| nc.is_ascii_digit()) {
+                        end = i + rel + c.len_utf8();
+                    } else {
+                        break;
+                    }
+                } else {
+                    break;
+                }
+            }
+            if (9..=15).contains(&digits) && end > i {
+                let after_ok = input[end..]
+                    .chars()
+                    .next()
+                    .map(|c| !c.is_alphanumeric())
+                    .unwrap_or(true);
+                if after_ok {
+                    result.push_str("[KONTAK]");
+                    i = end;
+                    count += 1;
+                    continue;
+                }
+            }
+        }
+
+        let ch = input[i..].chars().next().unwrap();
+        result.push(ch);
+        i += ch.len_utf8();
+    }
+
+    (result, count)
+}
+
+/// Finds the byte span `(start, end)` of `needle` inside `haystack` using safe ASCII
+/// case-insensitive comparison over `char_indices()` (never panics on Unicode like `İ`).
+fn find_ascii_ci_span(
+    haystack: &str,
+    needle: &str,
+    require_prefix_boundary: bool,
+    require_suffix_boundary: bool,
+) -> Option<(usize, usize)> {
+    if needle.is_empty() {
+        return None;
+    }
+    let needle_chars: Vec<char> = needle.chars().collect();
+    let h_indices: Vec<(usize, char)> = haystack.char_indices().collect();
+    if h_indices.len() < needle_chars.len() {
+        return None;
+    }
+
+    for idx in 0..=(h_indices.len() - needle_chars.len()) {
+        if require_prefix_boundary && idx > 0 && h_indices[idx - 1].1.is_alphanumeric() {
+            continue;
+        }
+        let mut matched = true;
+        for (offset, nc) in needle_chars.iter().enumerate() {
+            if !h_indices[idx + offset].1.eq_ignore_ascii_case(nc) {
+                matched = false;
+                break;
+            }
+        }
+        if !matched {
+            continue;
+        }
+        let start = h_indices[idx].0;
+        let last_idx = idx + needle_chars.len() - 1;
+        let end = h_indices[last_idx].0 + h_indices[last_idx].1.len_utf8();
+        if require_suffix_boundary {
+            let after_ok = haystack[end..]
+                .chars()
+                .next()
+                .map(|c| !c.is_alphanumeric())
+                .unwrap_or(true);
+            if !after_ok {
+                continue;
+            }
+        }
+        return Some((start, end));
+    }
+    None
+}
+
 fn scrub_prefixed_entity(input: &str, prefix: &str, placeholder: &str) -> (String, usize) {
-    let lower_prefix = prefix.to_lowercase();
     let mut result = String::with_capacity(input.len());
     let mut remaining = input;
     let mut count = 0usize;
 
-    while let Some(pos) = find_case_insensitive(remaining, &lower_prefix) {
-        result.push_str(&remaining[..pos]);
-        let after = &remaining[pos + prefix.len()..];
+    while let Some((start, end)) = find_ascii_ci_span(remaining, prefix, true, false) {
+        result.push_str(&remaining[..start]);
+        let after = &remaining[end..];
         // Consume up to 4 words stopping at punctuation/newline
         let mut consumed = 0usize;
         let mut words = 0usize;
@@ -1421,35 +1967,36 @@ fn scrub_prefixed_entity(input: &str, prefix: &str, placeholder: &str) -> (Strin
     (result, count)
 }
 
-fn find_case_insensitive(haystack: &str, lower_needle: &str) -> Option<usize> {
-    let h_lower = haystack.to_lowercase();
-    if h_lower.len() == haystack.len() {
-        return h_lower.find(lower_needle);
-    }
-    let idx_chars = h_lower
-        .find(lower_needle)
-        .map(|byte_pos| h_lower[..byte_pos].chars().count())?;
-    haystack.char_indices().nth(idx_chars).map(|(b, _)| b)
+fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> (String, usize) {
+    replace_ci_inner(haystack, needle, replacement, false)
 }
 
-fn replace_case_insensitive(haystack: &str, needle: &str, replacement: &str) -> (String, usize) {
+fn replace_word_case_insensitive(
+    haystack: &str,
+    needle: &str,
+    replacement: &str,
+) -> (String, usize) {
+    replace_ci_inner(haystack, needle, replacement, true)
+}
+
+fn replace_ci_inner(
+    haystack: &str,
+    needle: &str,
+    replacement: &str,
+    word_bounded: bool,
+) -> (String, usize) {
     if needle.is_empty() {
         return (haystack.to_string(), 0);
     }
-    let lower_needle = needle.to_lowercase();
     let mut result = String::with_capacity(haystack.len());
     let mut remaining = haystack;
     let mut count = 0usize;
 
-    while let Some(pos) = find_case_insensitive(remaining, &lower_needle) {
-        result.push_str(&remaining[..pos]);
+    while let Some((start, end)) = find_ascii_ci_span(remaining, needle, word_bounded, word_bounded)
+    {
+        result.push_str(&remaining[..start]);
         result.push_str(replacement);
-        let skip_bytes = remaining[pos..]
-            .char_indices()
-            .nth(needle.chars().count())
-            .map(|(b, _)| b)
-            .unwrap_or(remaining.len() - pos);
-        remaining = &remaining[pos + skip_bytes..];
+        remaining = &remaining[end..];
         count += 1;
     }
     result.push_str(remaining);
@@ -1554,5 +2101,172 @@ PKL di PT Maju Jaya Teknologi dari SMKN 1 Bandung.";
         assert_eq!(g.font_family, "Arial");
         assert_eq!(g.font_size, 11.0);
         assert_eq!(g.line_spacing, 1.5);
+    }
+
+    #[test]
+    fn test_reconcile_wa_draft_replaces_false_complete_claim() {
+        let g = ExtractedGuideline {
+            margin_cm: MarginCm {
+                top: 4.0,
+                left: 4.0,
+                bottom: 3.0,
+                right: 3.0,
+            },
+            paper_size: "A4".to_string(),
+            font_family: "Times New Roman".to_string(),
+            font_size: 12.0,
+            line_spacing: 1.5,
+            roman_sections: vec!["Kata Pengantar".to_string(), "Daftar Isi".to_string()],
+            arabic_start_chapter: "BAB I PENDAHULUAN".to_string(),
+            required_chapters: vec!["BAB I PENDAHULUAN".to_string()],
+            missing_materials: vec!["Nama & NIP pembimbing belum lengkap".to_string()],
+        };
+        let q = QuoteEstimate {
+            base_price_idr: 120_000,
+            estimated_pages: 15,
+            urgency_level: "reguler".to_string(),
+            urgency_multiplier: 0.0,
+            urgency_fee_idr: 0,
+            complexity_fee_idr: 0,
+            total_price_idr: 120_000,
+            breakdown: vec![],
+            rationale: "Standar".to_string(),
+        };
+        let ctx = WaDraftContext {
+            order_code: "DF-TEST-WA",
+            client_name: "Dina",
+            report_type: ReportType::Pkl,
+            package_type: PackageType::PaketLengkap,
+        };
+        let bad_draft = "Halo kak Dina! Semua bahan utama udah lengkap nih, langsung kita gas!";
+        let fixed = reconcile_wa_reply_draft(
+            Some(bad_draft),
+            &ctx,
+            Some(&g),
+            Some(&q),
+            &["BAB II: Alamat resmi lokasi PKL belum ada".to_string()],
+        );
+        assert!(!fixed.to_lowercase().contains("udah lengkap"));
+        assert!(fixed.contains("Nama & NIP pembimbing belum lengkap"));
+        assert!(fixed.contains("Alamat resmi lokasi PKL belum ada"));
+    }
+
+    #[tokio::test]
+    async fn test_guideline_and_outline_missing_consistency() {
+        let cfg = Config {
+            host: "127.0.0.1".to_string(),
+            port: 8080,
+            database_url: "sqlite::memory:".to_string(),
+            jwt_secret: "unit-test-secret-at-least-32-chars-long".to_string(),
+            jwt_ttl_hours: 24,
+            admin_username: "admin".to_string(),
+            admin_password: Some("pw".to_string()),
+            cors_allowed_origins: vec!["http://localhost:5173".to_string()],
+            storage_kind: crate::config::StorageKind::Local,
+            local_storage_dir: "./data/uploads".to_string(),
+            public_media_base_url: "https://cdn.diformat.id".to_string(),
+            r2: None,
+            max_slide_bytes: 1024 * 1024,
+            max_slides_per_carousel: 20,
+            max_body_bytes: 10 * 1024 * 1024,
+            claim_lease_seconds: 900,
+            llm_base_url: None,
+            llm_api_key: None,
+            llm_model: "gpt-4o-mini".to_string(),
+            public_intake_rate_limit_per_hour: 20,
+            meta_instagram: Default::default(),
+            rate_limits: Default::default(),
+            marketing_schedule: Default::default(),
+            telegram: Default::default(),
+        };
+
+        let input = OrderAgentInput {
+            order_code: "DF-CONS-1",
+            client_name: "Raka",
+            client_wa: "081233334444",
+            report_type: ReportType::Pkl,
+            package_type: PackageType::PaketLengkap,
+            deadline_at: "2099-01-01T00:00:00Z",
+            raw_notes: "Laporan PKL dengan pembimbing Pak Budi NIP 19800101. \
+                        Profil instansi dan alamat lengkap Jl. Merdeka No. 10. \
+                        Tujuan kegiatan sudah tercantum, terima kasih kepada semua pihak. \
+                        Tanggal pengesahan 20 Desember 2026.",
+            guideline_text: "A4 margin 4-4-3-3 Times New Roman 12pt spasi 1.5",
+            raw_docx_extracted_text: "",
+            photo_filenames: &[],
+            has_raw_docx: false,
+            has_guideline_file: true,
+        };
+        let g = extract_guideline_deterministic(&input);
+        assert!(!g
+            .missing_materials
+            .iter()
+            .any(|m| m.to_lowercase().contains("pembimbing")));
+        assert!(!g
+            .missing_materials
+            .iter()
+            .any(|m| m.to_lowercase().contains("profil")));
+
+        let outline = run_agent2_outline(&cfg, &input, &g).await;
+        let outline_missing = collect_outline_confirmation_items(&outline);
+        assert!(
+            outline_missing.is_empty(),
+            "Expected no false outline confirmation items, got: {outline_missing:?}"
+        );
+    }
+
+    #[test]
+    fn test_compose_confirmation_checklist_wa_formatting() {
+        assert!(compose_confirmation_checklist_wa("Raka", "DF-1", &[], "Outline BAB").is_none());
+        let msg = compose_confirmation_checklist_wa(
+            "Raka",
+            "DF-1",
+            &[
+                "Halaman Pengesahan: NIP pembimbing".to_string(),
+                "BAB II: Alamat instansi".to_string(),
+            ],
+            "Outline BAB",
+        )
+        .expect("should format non-empty checklist");
+        assert!(msg.contains("DF-1"));
+        assert!(msg.contains("1. Halaman Pengesahan: NIP pembimbing"));
+        assert!(msg.contains("2. BAB II: Alamat instansi"));
+    }
+
+    #[test]
+    fn test_scrub_pii_unicode_and_pt_and_spaced_phone() {
+        let input = "İstanbul campus PT Maju Jaya, font 12pt spasi 1.5, hubungi 0812 3456 7890 ya.";
+        let (scrubbed, _, _) = scrub_pii(input, "Ali İstanbul", "081234567890");
+        assert!(
+            scrubbed.contains("12pt spasi 1.5"),
+            "Must not corrupt '12pt ' into '[INSTANSI]': {scrubbed}"
+        );
+        assert!(
+            !scrubbed.contains("0812 3456 7890"),
+            "Must scrub spaced phone number: {scrubbed}"
+        );
+        assert!(
+            scrubbed.contains("[NO_TELP]")
+                || scrubbed.contains("[WA]")
+                || !scrubbed.contains("3456"),
+            "Phone digits should be scrubbed: {scrubbed}"
+        );
+        assert!(!scrubbed.contains("PT Maju Jaya"));
+    }
+
+    #[test]
+    fn test_parse_margins_spaced_and_false_positives() {
+        let m =
+            parse_margins("margin 4 - 4 - 3 - 3 cm").expect("should parse spaced hyphen margins");
+        assert_eq!(m.top, 4.0);
+        assert_eq!(m.left, 4.0);
+        assert_eq!(m.bottom, 3.0);
+        assert_eq!(m.right, 3.0);
+
+        let false_pos = parse_margins("topik 2 / batas 5 halaman minimal");
+        assert!(
+            false_pos.is_none(),
+            "Must not treat 'topik 2 / batas 5' as margin spec: {false_pos:?}"
+        );
     }
 }

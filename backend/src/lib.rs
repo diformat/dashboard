@@ -59,6 +59,12 @@ impl IntakeRateLimiter {
         let window = Duration::from_secs(window_secs);
         let composite_key = format!("{bucket}:{key}");
         let mut map = self.hits.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() > 256 {
+            map.retain(|_, ts_list| {
+                ts_list.retain(|ts| now.duration_since(*ts) < window);
+                !ts_list.is_empty()
+            });
+        }
         let entry = map.entry(composite_key).or_default();
         entry.retain(|ts| now.duration_since(*ts) < window);
         if entry.len() >= max_hits {

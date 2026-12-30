@@ -65,11 +65,21 @@
 		});
 	});
 
-	const countReview = $derived(
-		qaOrders.filter((o) => o.status === 'qa_review' || o.status === 'drafting').length
+	const countReview = $derived.by(() => {
+		if (stats) {
+			return (
+				stats.by_status.qa_review +
+				qaOrders.filter((o) => o.status === 'drafting').length
+			);
+		}
+		return qaOrders.filter((o) => o.status === 'qa_review' || o.status === 'drafting').length;
+	});
+	const countReady = $derived(
+		stats ? stats.by_status.ready_to_send : qaOrders.filter((o) => o.status === 'ready_to_send').length
 	);
-	const countReady = $derived(qaOrders.filter((o) => o.status === 'ready_to_send').length);
-	const countCompleted = $derived(qaOrders.filter((o) => o.status === 'completed_acc').length);
+	const countCompleted = $derived(
+		stats ? stats.by_status.completed_acc : qaOrders.filter((o) => o.status === 'completed_acc').length
+	);
 	const countDocxBuilt = $derived(qaOrders.filter((o) => Boolean(o.generated_docx_filename)).length);
 
 	const qaPendingEntries = $derived(
@@ -117,7 +127,11 @@
 		loading = true;
 		try {
 			const [listRes, statsRes] = await Promise.all([
-				api.listOrders({ limit: 100, sort: 'deadline_asc' }),
+				api.listOrders({
+					status: 'qa_review,ready_to_send,completed_acc,drafting',
+					limit: 100,
+					sort: 'deadline_asc'
+				}),
 				api.ordersStats(),
 				inbox.refresh()
 			]);
@@ -514,7 +528,7 @@
 								</button>
 							{/if}
 
-							{#if order.status !== 'completed_acc' && order.generated_docx_filename}
+							{#if order.status !== 'completed_acc' && order.generated_docx_filename && order.draft_sections && order.draft_sections.length > 0}
 								<button
 									type="button"
 									disabled={busyOrderId === order.id}

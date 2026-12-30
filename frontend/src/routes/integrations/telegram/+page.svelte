@@ -99,11 +99,28 @@
 		toast.success(`Chat ID ${chatId} ditambahkan! Jangan lupa klik Simpan.`);
 	}
 
+	async function refreshTestMeta() {
+		try {
+			const data = await api.getTelegramStatus();
+			if (status) {
+				status = {
+					...status,
+					last_sent_at: data.last_sent_at,
+					last_error: data.last_error
+				};
+			} else {
+				syncFromStatus(data);
+			}
+		} catch {
+			// Keep unsaved form state intact on transient status refresh failure
+		}
+	}
+
 	async function handleDetectChats() {
 		detecting = true;
 		try {
 			const res = await api.detectTelegramChats({
-				bot_token: botTokenInput.trim() || undefined
+				bot_token: clearBotToken ? undefined : botTokenInput.trim() || undefined
 			});
 			detectedChats = res.chats;
 			detectedBotName = res.bot_username ? `@${res.bot_username}` : res.bot_first_name;
@@ -137,6 +154,8 @@
 				dashboard_base_url: dashboardBaseUrl.trim() || ''
 			});
 			botTokenInput = '';
+			detectedChats = [];
+			detectedBotName = null;
 			syncFromStatus(updated);
 			toast.success('Pengaturan notifikasi Telegram Bot tersimpan!');
 		} catch (err) {
@@ -153,10 +172,10 @@
 				message: testMessage.trim() || undefined
 			});
 			toast.success(res.message);
-			await loadStatus();
+			await refreshTestMeta();
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : 'Gagal mengirim pesan test Telegram');
-			await loadStatus();
+			await refreshTestMeta();
 		} finally {
 			testing = false;
 		}
@@ -196,6 +215,20 @@
 	{#if loading && !status}
 		<div class="paper-card p-10 text-center text-sm" style="color: var(--ink-muted);">
 			Memuat konfigurasi Telegram Bot...
+		</div>
+	{:else if !loading && !status}
+		<div class="paper-card p-10 text-center space-y-3">
+			<AlertTriangle class="h-7 w-7 mx-auto" style="color: var(--danger);" />
+			<p class="text-sm font-bold" style="color: var(--ink-primary);">
+				Gagal memuat status integrasi Telegram Bot.
+			</p>
+			<p class="text-xs" style="color: var(--ink-muted);">
+				Periksa koneksi ke server API lalu coba muat ulang.
+			</p>
+			<button type="button" onclick={() => loadStatus()} class="btn-cobalt text-xs py-2 px-4">
+				<RefreshCw class="h-3.5 w-3.5" />
+				Coba Lagi
+			</button>
 		</div>
 	{:else if status}
 		<!-- Status Banner -->
@@ -330,11 +363,23 @@
 						class="archival-input font-mono text-xs"
 						placeholder={status.has_bot_token ? 'Kosongkan jika tidak ingin mengganti token' : '1234567890:AAHxxxxxxxxxxxxxxxxxxxxxxxxxxx'}
 						bind:value={botTokenInput}
+						oninput={() => {
+							detectedChats = [];
+							detectedBotName = null;
+						}}
 						disabled={clearBotToken}
 					/>
 					{#if status.has_bot_token}
 						<label class="inline-flex items-center gap-1.5 text-[11px] font-semibold cursor-pointer" style="color: var(--danger);">
-							<input type="checkbox" class="accent-[#DC2626]" bind:checked={clearBotToken} />
+							<input
+								type="checkbox"
+								class="accent-[#DC2626]"
+								bind:checked={clearBotToken}
+								onchange={() => {
+									detectedChats = [];
+									detectedBotName = null;
+								}}
+							/>
 							<Trash2 class="h-3 w-3" />
 							Hapus token yang tersimpan
 						</label>
@@ -349,7 +394,7 @@
 						</label>
 						<button
 							type="button"
-							disabled={detecting || (!botTokenInput.trim() && !status.has_bot_token)}
+							disabled={detecting || clearBotToken || (!botTokenInput.trim() && !status.has_bot_token)}
 							onclick={handleDetectChats}
 							class="text-[11px] font-extrabold hover:underline inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
 							style="color: var(--accent-text);"

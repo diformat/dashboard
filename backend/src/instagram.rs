@@ -172,10 +172,15 @@ pub async fn load_effective_meta_config(
             has_db_overrides = true;
         }
         if let Some(ref enc) = r.app_secret_enc.filter(|s| !s.trim().is_empty()) {
-            let secret = decrypt_token(&state.config, enc)?;
-            if !secret.trim().is_empty() {
-                cfg.app_secret = Some(secret);
-                has_db_overrides = true;
+            match decrypt_token(&state.config, enc) {
+                Ok(secret) if !secret.trim().is_empty() => {
+                    cfg.app_secret = Some(secret);
+                    has_db_overrides = true;
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    tracing::warn!(error = %err, "Failed to decrypt stored Instagram app_secret; falling back to env");
+                }
             }
         }
         if let Some(v) = r
@@ -1074,6 +1079,29 @@ pub fn compose_instagram_caption(caption: &str, hashtags: &[String]) -> String {
     }
 }
 
+fn is_public_ipv4(v4: std::net::Ipv4Addr) -> bool {
+    let octets = v4.octets();
+    let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+    !(v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || v4.is_unspecified()
+        || v4.is_broadcast()
+        || v4.is_multicast()
+        || is_cgnat)
+}
+
+pub fn parse_meta_timestamp(ts: &str) -> Option<DateTime<Utc>> {
+    let trimmed = ts.trim();
+    if let Ok(dt) = DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.with_timezone(&Utc));
+    }
+    if let Ok(dt) = DateTime::parse_from_str(trimmed, "%Y-%m-%dT%H:%M:%S%z") {
+        return Some(dt.with_timezone(&Utc));
+    }
+    None
+}
+
 pub fn is_public_https_media_url(raw_url: &str) -> bool {
     let Ok(url) = Url::parse(raw_url) else {
         return false;
@@ -1084,7 +1112,7 @@ pub fn is_public_https_media_url(raw_url: &str) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
-    let lower = host.trim().to_ascii_lowercase();
+    let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if lower == "localhost"
         || lower.ends_with(".localhost")
         || lower.ends_with(".local")
@@ -1099,15 +1127,11 @@ pub fn is_public_https_media_url(raw_url: &str) -> bool {
         .parse::<IpAddr>()
     {
         return match ip {
-            IpAddr::V4(v4) => {
-                !(v4.is_loopback()
-                    || v4.is_private()
-                    || v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_broadcast()
-                    || v4.is_multicast())
-            }
+            IpAddr::V4(v4) => is_public_ipv4(v4),
             IpAddr::V6(v6) => {
+                if let Some(mapped) = v6.to_ipv4_mapped() {
+                    return is_public_ipv4(mapped);
+                }
                 if v6.is_loopback() || v6.is_unspecified() || v6.is_multicast() {
                     return false;
                 }
@@ -1410,8 +1434,8 @@ async fn verify_publish_after_transient_error(
                 let is_recent = item
                     .get("timestamp")
                     .and_then(Value::as_str)
-                    .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
-                    .map(|dt| (now - dt.with_timezone(&Utc)).num_seconds().abs() <= 300)
+                    .and_then(parse_meta_timestamp)
+                    .map(|dt| (now - dt).num_seconds().abs() <= 300)
                     .unwrap_or(false);
 
                 let type_matches = if is_carousel {
@@ -1421,6 +1445,13 @@ async fn verify_publish_after_transient_error(
                 };
                 let caption_matches = !expected_caption_prefix.is_empty()
                     && caption.starts_with(&expected_caption_prefix);
+
+                // Never attribute an old unrelated IG post to the current publish attempt.
+                if !(is_recent
+                    && (caption_matches || (expected_caption_prefix.is_empty() && type_matches)))
+                {
+                    continue;
+                }
 
                 let score = (if caption_matches { 4 } else { 0 })
                     + (if type_matches { 2 } else { 0 })
@@ -1689,11 +1720,8 @@ pub async fn fetch_weekly_media_insights(
                 let in_window = item
                     .get("timestamp")
                     .and_then(Value::as_str)
-                    .and_then(|ts| DateTime::parse_from_rfc3339(ts).ok())
-                    .map(|dt| {
-                        let utc = dt.with_timezone(&Utc);
-                        utc >= since && utc <= until
-                    })
+                    .and_then(parse_meta_timestamp)
+                    .map(|utc| utc >= since && utc <= until)
                     .unwrap_or(false);
                 if !in_window {
                     continue;
@@ -1767,7 +1795,7 @@ pub async fn fetch_weekly_media_insights(
     Ok(out)
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -2004,5 +2032,29 @@ mod tests {
         assert_eq!(tok1.len(), 40);
         assert!(tok1[8..].chars().all(|c| c.is_ascii_alphanumeric()));
         assert_ne!(tok1, tok2);
+    }
+
+    #[test]
+    fn parse_meta_timestamp_formats() {
+        let no_colon =
+            parse_meta_timestamp("2026-12-30T10:15:30+0000").expect("should parse +0000");
+        let rfc_z = parse_meta_timestamp("2026-12-30T10:15:30Z").expect("should parse Z");
+        let rfc_wib =
+            parse_meta_timestamp("2026-12-30T17:15:30+07:00").expect("should parse +07:00");
+        assert_eq!(no_colon, rfc_z);
+        assert_eq!(rfc_z, rfc_wib);
+        assert!(parse_meta_timestamp("not-a-timestamp").is_none());
+    }
+
+    #[test]
+    fn public_https_media_url_blocks_mapped_cgnat_and_trailing_dot() {
+        assert!(!is_public_https_media_url(
+            "https://[::ffff:127.0.0.1]/a.jpg"
+        ));
+        assert!(!is_public_https_media_url("https://100.64.0.1/a.jpg"));
+        assert!(!is_public_https_media_url("https://localhost./a.jpg"));
+        assert!(is_public_https_media_url(
+            "https://cdn.diformat.id/slide.jpg"
+        ));
     }
 }

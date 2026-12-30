@@ -4,6 +4,7 @@
 		copyToClipboard,
 		formatIdr,
 		formatShortDate,
+		fromLocalDatetimeInputValue,
 		ORDER_STATUS_META
 	} from '#lib/format.ts';
 	import type {
@@ -28,7 +29,8 @@
 		Moon,
 		Upload,
 		BookOpen,
-		Phone
+		Phone,
+		X
 	} from 'lucide-svelte';
 
 	let activeTab = $state<'form' | 'status'>('form');
@@ -64,17 +66,42 @@
 
 	function handleDocxChange(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
-		rawDocxFile = input.files?.[0] ?? null;
+		const f = input.files?.[0];
+		if (f) {
+			rawDocxFile = f;
+		}
+		input.value = '';
 	}
 
 	function handleGuidelineChange(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
-		guidelineFile = input.files?.[0] ?? null;
+		const f = input.files?.[0];
+		if (f) {
+			guidelineFile = f;
+		}
+		input.value = '';
 	}
 
 	function handlePhotosChange(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
-		photoFiles = input.files ? Array.from(input.files) : [];
+		const incoming = input.files ? Array.from(input.files) : [];
+		if (incoming.length > 0) {
+			const seen = new Set(photoFiles.map((f) => `${f.name}:${f.size}:${f.lastModified}`));
+			const next = [...photoFiles];
+			for (const file of incoming) {
+				const key = `${file.name}:${file.size}:${file.lastModified}`;
+				if (!seen.has(key)) {
+					seen.add(key);
+					next.push(file);
+				}
+			}
+			photoFiles = next;
+		}
+		input.value = '';
+	}
+
+	function removePhotoAt(idx: number) {
+		photoFiles = photoFiles.filter((_, i) => i !== idx);
 	}
 
 	async function handleSubmit(e: SubmitEvent) {
@@ -83,8 +110,9 @@
 			toast.error('Nama dan nomor WhatsApp wajib diisi ya.');
 			return;
 		}
-		if (!deadlineLocal) {
-			toast.error('Pilih target deadline terlebih dahulu.');
+		const deadlineIso = fromLocalDatetimeInputValue(deadlineLocal);
+		if (!deadlineIso) {
+			toast.error('Pilih tanggal & jam target deadline yang valid.');
 			return;
 		}
 
@@ -95,7 +123,7 @@
 			fd.set('client_wa', clientWa.trim());
 			fd.set('report_type', reportType);
 			fd.set('package_type', packageType);
-			fd.set('deadline_at', new Date(deadlineLocal).toISOString());
+			fd.set('deadline_at', deadlineIso);
 			fd.set('raw_notes', rawNotes.trim());
 			fd.set('guideline_text', guidelineText.trim());
 			if (rawDocxFile) fd.append('raw_docx', rawDocxFile);
@@ -420,39 +448,100 @@
 							></textarea>
 						</div>
 
-						<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
-							<label class="rounded-xl border border-dashed p-3.5 cursor-pointer hover:border-[#2563EB] transition-colors space-y-1.5" style="border-color: var(--border-strong); background-color: var(--bg-elevated);">
-								<div class="flex items-center gap-1.5 text-xs font-bold" style="color: var(--ink-primary);">
-									<FileText class="h-4 w-4 text-[#2563EB]" />
-									File .docx Mentah
+						<div class="space-y-3">
+							<!-- Domain 1: Dokumen Mentah -->
+							<div class="rounded-xl border p-3.5 space-y-2" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<div class="flex items-center gap-2 text-xs font-bold" style="color: var(--ink-primary);">
+										<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-[#2563EB]/12 text-[#2563EB]">
+											<FileText class="h-3.5 w-3.5" />
+										</span>
+										<span>Dokumen Mentah</span>
+										<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--ink-muted);">
+											.docx / .txt / .md
+										</span>
+									</div>
+									<label class="btn-ghost text-[11px] py-1 px-2.5 cursor-pointer">
+										<Upload class="h-3 w-3" />
+										{rawDocxFile ? 'Ganti File' : 'Pilih File'}
+										<input type="file" accept=".docx,.txt,.md" class="hidden" onchange={handleDocxChange} />
+									</label>
 								</div>
-								<p class="text-[11px] truncate" style="color: var(--ink-muted);">
-									{rawDocxFile ? rawDocxFile.name : 'Opsional (.docx/.txt)'}
-								</p>
-								<input type="file" accept=".docx,.doc,.txt" class="hidden" onchange={handleDocxChange} />
-							</label>
+								{#if rawDocxFile}
+									<div class="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs" style="border-color: var(--border-hairline); background-color: var(--bg-surface);">
+										<span class="font-semibold truncate" style="color: var(--ink-primary);">{rawDocxFile.name}</span>
+										<button type="button" onclick={() => (rawDocxFile = null)} class="p-0.5 rounded hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus dokumen mentah">
+											<X class="h-3.5 w-3.5" />
+										</button>
+									</div>
+								{:else}
+									<p class="text-[11px]" style="color: var(--ink-muted);">Opsional — unggah draft Word atau file teks laporan yang sudah ada.</p>
+								{/if}
+							</div>
 
-							<label class="rounded-xl border border-dashed p-3.5 cursor-pointer hover:border-[#2563EB] transition-colors space-y-1.5" style="border-color: var(--border-strong); background-color: var(--bg-elevated);">
-								<div class="flex items-center gap-1.5 text-xs font-bold" style="color: var(--ink-primary);">
-									<BookOpen class="h-4 w-4 text-[#2563EB]" />
-									Buku Panduan
+							<!-- Domain 2: Buku Panduan Format -->
+							<div class="rounded-xl border p-3.5 space-y-2" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<div class="flex items-center gap-2 text-xs font-bold" style="color: var(--ink-primary);">
+										<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-amber-500/15 text-amber-700 dark:text-amber-300">
+											<BookOpen class="h-3.5 w-3.5" />
+										</span>
+										<span>Buku Panduan Format</span>
+										<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--ink-muted);">
+											.pdf / .docx / .txt / gambar
+										</span>
+									</div>
+									<label class="btn-ghost text-[11px] py-1 px-2.5 cursor-pointer">
+										<Upload class="h-3 w-3" />
+										{guidelineFile ? 'Ganti File' : 'Pilih Panduan'}
+										<input type="file" accept=".pdf,.docx,.txt,.md,image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.jfif" class="hidden" onchange={handleGuidelineChange} />
+									</label>
 								</div>
-								<p class="text-[11px] truncate" style="color: var(--ink-muted);">
-									{guidelineFile ? guidelineFile.name : 'Opsional (.pdf/.docx/.txt)'}
-								</p>
-								<input type="file" accept=".pdf,.docx,.txt,.md" class="hidden" onchange={handleGuidelineChange} />
-							</label>
+								{#if guidelineFile}
+									<div class="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs" style="border-color: var(--border-hairline); background-color: var(--bg-surface);">
+										<span class="font-semibold truncate" style="color: var(--ink-primary);">{guidelineFile.name}</span>
+										<button type="button" onclick={() => (guidelineFile = null)} class="p-0.5 rounded hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus buku panduan">
+											<X class="h-3.5 w-3.5" />
+										</button>
+									</div>
+								{:else}
+									<p class="text-[11px]" style="color: var(--ink-muted);">Opsional — PDF, Word, atau foto lembar ketentuan margin/font dari kampus/sekolah.</p>
+								{/if}
+							</div>
 
-							<label class="rounded-xl border border-dashed p-3.5 cursor-pointer hover:border-[#2563EB] transition-colors space-y-1.5" style="border-color: var(--border-strong); background-color: var(--bg-elevated);">
-								<div class="flex items-center gap-1.5 text-xs font-bold" style="color: var(--ink-primary);">
-									<ImageIcon class="h-4 w-4 text-[#2563EB]" />
-									Foto Kegiatan
+							<!-- Domain 3: Foto Kegiatan -->
+							<div class="rounded-xl border p-3.5 space-y-2" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<div class="flex items-center gap-2 text-xs font-bold" style="color: var(--ink-primary);">
+										<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
+											<ImageIcon class="h-3.5 w-3.5" />
+										</span>
+										<span>Foto Kegiatan ({photoFiles.length})</span>
+										<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--ink-muted);">
+											.png / .jpg / .webp / .jfif / .gif
+										</span>
+									</div>
+									<label class="btn-ghost text-[11px] py-1 px-2.5 cursor-pointer">
+										<Upload class="h-3 w-3" />
+										Tambah Foto
+										<input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.jfif,.gif,.bmp,.avif" multiple class="hidden" onchange={handlePhotosChange} />
+									</label>
 								</div>
-								<p class="text-[11px] truncate" style="color: var(--ink-muted);">
-									{photoFiles.length > 0 ? `${photoFiles.length} foto dipilih` : 'Opsional (bisa banyak)'}
-								</p>
-								<input type="file" accept="image/*" multiple class="hidden" onchange={handlePhotosChange} />
-							</label>
+								{#if photoFiles.length > 0}
+									<div class="flex flex-wrap gap-1.5">
+										{#each photoFiles as pf, idx (`${pf.name}-${pf.size}-${pf.lastModified}`)}
+											<span class="inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold max-w-full" style="border-color: var(--border-hairline); background-color: var(--bg-surface); color: var(--ink-primary);">
+												<span class="truncate max-w-[180px]">{pf.name}</span>
+												<button type="button" onclick={() => removePhotoAt(idx)} class="hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus {pf.name}">
+													<X class="h-3 w-3" />
+												</button>
+											</span>
+										{/each}
+									</div>
+								{:else}
+									<p class="text-[11px]" style="color: var(--ink-muted);">Opsional — bisa pilih beberapa kali, foto tidak akan tertimpa.</p>
+								{/if}
+							</div>
 						</div>
 					</div>
 

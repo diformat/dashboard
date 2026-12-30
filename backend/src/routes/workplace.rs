@@ -204,6 +204,11 @@ pub async fn create_workplace_note(
         Some(r) if !r.trim().is_empty() => validate_role(r)?,
         _ => infer_role(&principal),
     };
+    if matches!(principal, Principal::ApiKey { .. }) && author_role == "executive" {
+        return Err(AppError::Forbidden(
+            "API key tidak dapat menggunakan role 'executive'".to_string(),
+        ));
+    }
     let default_label = match &principal {
         Principal::Admin { .. } => "Executive".to_string(),
         Principal::ApiKey { name, .. } => name.chars().take(MAX_AUTHOR_LABEL_CHARS).collect(),
@@ -301,6 +306,11 @@ pub async fn update_workplace_note(
         Some(r) => validate_role(r)?,
         None => existing.author_role,
     };
+    if matches!(principal, Principal::ApiKey { .. }) && author_role == "executive" {
+        return Err(AppError::Forbidden(
+            "API key tidak dapat menggunakan role 'executive'".to_string(),
+        ));
+    }
     let author_label = match payload.author_label.as_deref() {
         Some(l) => validate_author_label(l)?,
         None => existing.author_label,

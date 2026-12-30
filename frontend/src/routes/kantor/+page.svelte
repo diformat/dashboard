@@ -372,12 +372,16 @@
 		}
 	}
 
+	let loadInFlight = false;
+
 	async function loadAll(silent = false) {
+		if (silent && loadInFlight) return;
+		loadInFlight = true;
 		if (!silent) refreshing = true;
 		try {
 			const results = await Promise.allSettled([
 				api.ordersStats(),
-				api.listOrders({ limit: 30, sort: 'deadline_asc' }),
+				api.listOrders({ status: 'active', limit: 100, sort: 'deadline_asc' }),
 				api.stats(),
 				api.listCarousels({ limit: 6, sort: 'updated_desc' }),
 				api.getInstagramStatus(true),
@@ -421,6 +425,7 @@
 			loadWarningCount = warnings;
 			lastUpdatedAt = new Date().toISOString();
 		} finally {
+			loadInFlight = false;
 			loading = false;
 			refreshing = false;
 		}
@@ -433,7 +438,8 @@
 		}
 		if (autoRefresh) {
 			refreshTimer = setInterval(() => {
-				loadAll(true);
+				if (typeof document !== 'undefined' && document.hidden) return;
+				void loadAll(true);
 			}, 30000);
 		}
 	}

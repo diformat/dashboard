@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onMount } from 'svelte';
+	import { page } from '$app/state';
 	import { api } from '#lib/api.ts';
 	import {
 		copyToClipboard,
@@ -61,16 +61,16 @@
 	let genNotifyInbox = $state(true);
 	let showManualMetrics = $state(false);
 
-	let manReach = $state('');
-	let manImpressions = $state('');
-	let manFollowersTotal = $state('');
-	let manFollowersDelta = $state('');
-	let manProfileVisits = $state('');
-	let manLikes = $state('');
-	let manComments = $state('');
-	let manSaves = $state('');
-	let manShares = $state('');
-	let manDmInquiries = $state('');
+	let manReach = $state<string | number | null>('');
+	let manImpressions = $state<string | number | null>('');
+	let manFollowersTotal = $state<string | number | null>('');
+	let manFollowersDelta = $state<string | number | null>('');
+	let manProfileVisits = $state<string | number | null>('');
+	let manLikes = $state<string | number | null>('');
+	let manComments = $state<string | number | null>('');
+	let manSaves = $state<string | number | null>('');
+	let manShares = $state<string | number | null>('');
+	let manDmInquiries = $state<string | number | null>('');
 	let manExtraNotes = $state('');
 
 	const selectedReport = $derived(
@@ -106,8 +106,8 @@
 		return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 	}
 
-	function parseOptInt(raw: string): number | undefined {
-		const t = raw.trim();
+	function parseOptInt(raw: string | number | null | undefined): number | undefined {
+		const t = String(raw ?? '').trim();
 		if (!t) return undefined;
 		const n = Number(t);
 		return Number.isFinite(n) ? Math.round(n) : undefined;
@@ -348,9 +348,18 @@
 		}
 	}
 
-	onMount(() => {
-		const params = new URLSearchParams(window.location.search);
-		const targetReport = params.get('report');
+	let lastQueryReport: string | null | undefined = undefined;
+
+	$effect(() => {
+		const targetReport = page.url.searchParams.get('report');
+		if (targetReport === lastQueryReport) return;
+		lastQueryReport = targetReport;
+		if (targetReport && reports.some((r) => r.id === targetReport)) {
+			selectedId = targetReport;
+			viewingLive = false;
+			syncExecNote();
+			return;
+		}
 		loadAll(targetReport);
 	});
 </script>
@@ -678,7 +687,7 @@
 						</div>
 						<div class="h-36 flex items-end gap-2 pt-2">
 							{#each activeMetrics.daily_trend as pt (pt.date)}
-								<div class="flex-1 flex flex-col items-center gap-1.5 min-w-0">
+								<div class="flex-1 h-full flex flex-col items-center justify-end gap-1.5 min-w-0">
 									<div
 										class="w-full max-w-[2.2rem] rounded-t-md transition-all"
 										style="height: {dailyBarPercent(pt.posts_published, pt.orders_received, pt.interactions)}%; background-color: {pt.posts_published > 0 || pt.orders_received > 0 ? '#2563EB' : 'var(--border-strong)'};"

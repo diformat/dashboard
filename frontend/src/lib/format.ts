@@ -205,11 +205,39 @@ export function permissionEntityHref(entityType: string, entityId: string): stri
 
 export function toWaLink(rawPhone: string, message?: string): string {
 	let digits = rawPhone.replace(/\D/g, '');
-	if (digits.startsWith('0')) {
-		digits = `62${digits.slice(1)}`;
+	if (digits.startsWith('00')) {
+		digits = digits.slice(2);
 	}
+	if (digits.startsWith('620')) {
+		digits = `62${digits.slice(3)}`;
+	} else if (digits.startsWith('0')) {
+		digits = `62${digits.slice(1)}`;
+	} else if (digits.startsWith('8')) {
+		digits = `62${digits}`;
+	}
+	if (!digits) return '';
 	const base = `https://wa.me/${digits}`;
-	return message ? `${base}?text=${encodeURIComponent(message)}` : base;
+	if (!message) return base;
+	let safeMsg = message;
+	let encoded = encodeURIComponent(safeMsg);
+	if (encoded.length > 1800) {
+		const suffix = '…';
+		const chars = Array.from(safeMsg);
+		let lo = 0;
+		let hi = chars.length;
+		while (lo < hi) {
+			const mid = Math.ceil((lo + hi) / 2);
+			const candidate = chars.slice(0, mid).join('') + suffix;
+			if (encodeURIComponent(candidate).length <= 1800) {
+				lo = mid;
+			} else {
+				hi = mid - 1;
+			}
+		}
+		safeMsg = chars.slice(0, lo).join('') + suffix;
+		encoded = encodeURIComponent(safeMsg);
+	}
+	return `${base}?text=${encoded}`;
 }
 
 export type DivisionId = 'workers' | 'qa' | 'designer' | 'researcher' | 'marketing';
@@ -294,7 +322,7 @@ export function isOrderInQaStage(order: {
 		order.status === 'qa_review' ||
 		order.status === 'ready_to_send' ||
 		order.status === 'completed_acc' ||
-		Boolean(order.generated_docx_filename)
+		(order.status === 'drafting' && Boolean(order.generated_docx_filename))
 	);
 }
 

@@ -167,24 +167,50 @@ pub async fn list_permissions(
     principal: Principal,
     Query(query): Query<ListPermissionsQuery>,
 ) -> Result<Json<PermissionListResponse>, AppError> {
-    // Allow admin or any key with read scopes
-    if let Principal::ApiKey { ref scopes, .. } = principal {
-        let ok = scopes.contains(&ApiScope::OrdersRead)
-            || scopes.contains(&ApiScope::ResearchRead)
-            || scopes.contains(&ApiScope::CarouselsRead)
-            || scopes.contains(&ApiScope::MarketingRead);
-        if !ok {
-            return Err(AppError::Forbidden(
-                "API key needs orders:read, research:read, carousels:read, or marketing:read scope"
-                    .to_string(),
-            ));
+    // Determine which gate types this principal may read (cross-scope isolation).
+    let allowed_gates: Option<Vec<&'static str>> = match principal {
+        Principal::Admin { .. } => None,
+        Principal::ApiKey { ref scopes, .. } => {
+            let mut allowed = Vec::new();
+            if scopes.contains(&ApiScope::OrdersRead) {
+                allowed.push("order_quote");
+                allowed.push("order_outline");
+                allowed.push("order_qa");
+            }
+            if scopes.contains(&ApiScope::ResearchRead) {
+                allowed.push("research_idea");
+            }
+            if scopes.contains(&ApiScope::CarouselsRead) {
+                allowed.push("carousel_publish");
+            }
+            if scopes.contains(&ApiScope::MarketingRead) {
+                allowed.push("marketing_weekly_report");
+            }
+            if allowed.is_empty() {
+                return Err(AppError::Forbidden(
+                    "API key needs orders:read, research:read, carousels:read, or marketing:read scope"
+                        .to_string(),
+                ));
+            }
+            Some(allowed)
         }
-    }
+    };
 
-    let (pending_count,): (i64,) =
-        sqlx::query_as("SELECT COUNT(*) FROM permission_requests WHERE status = 'pending'")
-            .fetch_one(&state.pool)
-            .await?;
+    let push_allowed_gates = |qb: &mut QueryBuilder<Sqlite>| {
+        if let Some(ref gates) = allowed_gates {
+            qb.push(" AND gate_type IN (");
+            let mut sep = qb.separated(", ");
+            for g in gates {
+                sep.push_bind(*g);
+            }
+            sep.push_unseparated(")");
+        }
+    };
+
+    let mut pending_qb: QueryBuilder<Sqlite> =
+        QueryBuilder::new("SELECT COUNT(*) FROM permission_requests WHERE status = 'pending'");
+    push_allowed_gates(&mut pending_qb);
+    let (pending_count,): (i64,) = pending_qb.build_query_as().fetch_one(&state.pool).await?;
 
     let status_filter = query
         .status
@@ -198,12 +224,23 @@ pub async fn list_permissions(
         .map(|s| s.trim().to_lowercase())
         .filter(|s| !s.is_empty() && s != "all");
 
+    let mut count_qb: QueryBuilder<Sqlite> =
+        QueryBuilder::new("SELECT COUNT(*) FROM permission_requests WHERE 1=1");
+    push_allowed_gates(&mut count_qb);
+    if let Some(ref st) = status_filter {
+        count_qb.push(" AND status = ").push_bind(st.clone());
+    }
+    if let Some(ref gt) = gate_filter {
+        count_qb.push(" AND gate_type = ").push_bind(gt.clone());
+    }
+    let (total,): (i64,) = count_qb.build_query_as().fetch_one(&state.pool).await?;
+
     let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
         "SELECT id, gate_type, entity_type, entity_id, title, summary, payload_json, \
          status, decision_note, decided_by, decided_at, created_by, created_at \
          FROM permission_requests WHERE 1=1",
     );
-
+    push_allowed_gates(&mut qb);
     if let Some(ref st) = status_filter {
         qb.push(" AND status = ").push_bind(st.clone());
     }
@@ -214,7 +251,6 @@ pub async fn list_permissions(
     qb.push(" ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC LIMIT 200");
 
     let rows: Vec<PermissionRow> = qb.build_query_as().fetch_all(&state.pool).await?;
-    let total = rows.len() as i64;
 
     let order_ids: Vec<String> = rows
         .iter()
@@ -300,7 +336,7 @@ struct OrderNotificationMetaRow {
         (status = 400, description = "Invalid decision"),
         (status = 403, description = "Admin only"),
         (status = 404, description = "Not found"),
-        (status = 409, description = "Already decided")
+        (status = 409, description = "Already decided or entity state moved")
     )
 )]
 pub async fn decide_permission(
@@ -353,10 +389,10 @@ pub async fn decide_permission(
 
     let mut tx = state.pool.begin().await?;
 
-    sqlx::query(
+    let cas_res = sqlx::query(
         "UPDATE permission_requests \
          SET status = ?, decision_note = ?, decided_by = ?, decided_at = ? \
-         WHERE id = ?",
+         WHERE id = ? AND status = 'pending'",
     )
     .bind(next_perm_status.as_str())
     .bind(&decision_note)
@@ -366,10 +402,29 @@ pub async fn decide_permission(
     .execute(&mut *tx)
     .await?;
 
-    // Apply downstream state transitions per gate
+    if cas_res.rows_affected() == 0 {
+        return Err(AppError::Conflict(
+            "Permission request already decided".to_string(),
+        ));
+    }
+
+    // Apply downstream state transitions per gate with existence & state checks
     match gate {
         PermissionGateType::OrderQuote => {
-            if approve {
+            let current: Option<(String,)> =
+                sqlx::query_as("SELECT status FROM orders WHERE id = ?")
+                    .bind(&row.entity_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let Some((order_status,)) = current else {
+                return Err(AppError::NotFound("Order tidak ditemukan".to_string()));
+            };
+            if order_status != "intake_pending" && order_status != "quoted" {
+                return Err(AppError::Conflict(format!(
+                    "Order sudah berada di tahap '{order_status}', gerbang quote tidak lagi relevan."
+                )));
+            }
+            if approve && order_status == "intake_pending" {
                 sqlx::query("UPDATE orders SET status = 'quoted', updated_at = ? WHERE id = ?")
                     .bind(&now)
                     .bind(&row.entity_id)
@@ -392,6 +447,19 @@ pub async fn decide_permission(
             .await?;
         }
         PermissionGateType::OrderOutline => {
+            let current: Option<(String,)> =
+                sqlx::query_as("SELECT status FROM orders WHERE id = ?")
+                    .bind(&row.entity_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let Some((order_status,)) = current else {
+                return Err(AppError::NotFound("Order tidak ditemukan".to_string()));
+            };
+            if order_status != "outline_approval" {
+                return Err(AppError::Conflict(format!(
+                    "Order sudah berada di tahap '{order_status}', bukan 'outline_approval'."
+                )));
+            }
             let next_order_status = if approve { "drafting" } else { "quoted" };
             sqlx::query("UPDATE orders SET status = ?, updated_at = ? WHERE id = ?")
                 .bind(next_order_status)
@@ -415,6 +483,19 @@ pub async fn decide_permission(
             .await?;
         }
         PermissionGateType::OrderQa => {
+            let current: Option<(String,)> =
+                sqlx::query_as("SELECT status FROM orders WHERE id = ?")
+                    .bind(&row.entity_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let Some((order_status,)) = current else {
+                return Err(AppError::NotFound("Order tidak ditemukan".to_string()));
+            };
+            if order_status != "qa_review" {
+                return Err(AppError::Conflict(format!(
+                    "Order sudah berada di tahap '{order_status}', bukan 'qa_review'."
+                )));
+            }
             let next_order_status = if approve { "ready_to_send" } else { "drafting" };
             sqlx::query("UPDATE orders SET status = ?, updated_at = ? WHERE id = ?")
                 .bind(next_order_status)
@@ -439,14 +520,33 @@ pub async fn decide_permission(
         }
         PermissionGateType::ResearchIdea => {
             let next_idea_status = if approve { "approved" } else { "rejected" };
-            sqlx::query("UPDATE research_ideas SET status = ?, updated_at = ? WHERE id = ?")
-                .bind(next_idea_status)
-                .bind(&now)
-                .bind(&row.entity_id)
-                .execute(&mut *tx)
-                .await?;
+            let res =
+                sqlx::query("UPDATE research_ideas SET status = ?, updated_at = ? WHERE id = ?")
+                    .bind(next_idea_status)
+                    .bind(&now)
+                    .bind(&row.entity_id)
+                    .execute(&mut *tx)
+                    .await?;
+            if res.rows_affected() == 0 {
+                return Err(AppError::NotFound(
+                    "Research idea tidak ditemukan".to_string(),
+                ));
+            }
         }
         PermissionGateType::CarouselPublish => {
+            let current: Option<(String,)> =
+                sqlx::query_as("SELECT status FROM carousels WHERE id = ?")
+                    .bind(&row.entity_id)
+                    .fetch_optional(&mut *tx)
+                    .await?;
+            let Some((carousel_status,)) = current else {
+                return Err(AppError::NotFound("Carousel tidak ditemukan".to_string()));
+            };
+            if carousel_status != "in_review" {
+                return Err(AppError::Conflict(format!(
+                    "Carousel sudah berada di status '{carousel_status}', bukan 'in_review'."
+                )));
+            }
             let next_carousel_status = if approve { "ready" } else { "draft" };
             sqlx::query("UPDATE carousels SET status = ?, updated_at = ? WHERE id = ?")
                 .bind(next_carousel_status)
@@ -466,7 +566,7 @@ pub async fn decide_permission(
             .await?;
         }
         PermissionGateType::MarketingWeeklyReport => {
-            if approve {
+            let res = if approve {
                 sqlx::query(
                     "UPDATE marketing_weekly_reports \
                      SET status = 'acknowledged', executive_note = COALESCE(?, executive_note), \
@@ -479,18 +579,24 @@ pub async fn decide_permission(
                 .bind(&now)
                 .bind(&row.entity_id)
                 .execute(&mut *tx)
-                .await?;
+                .await?
             } else {
                 sqlx::query(
                     "UPDATE marketing_weekly_reports \
-                     SET status = 'revision_requested', executive_note = COALESCE(?, executive_note), updated_at = ? \
+                     SET status = 'revision_requested', executive_note = COALESCE(?, executive_note), \
+                         acknowledged_by = NULL, acknowledged_at = NULL, updated_at = ? \
                      WHERE id = ?",
                 )
                 .bind(&decision_note)
                 .bind(&now)
                 .bind(&row.entity_id)
                 .execute(&mut *tx)
-                .await?;
+                .await?
+            };
+            if res.rows_affected() == 0 {
+                return Err(AppError::NotFound(
+                    "Laporan marketing tidak ditemukan".to_string(),
+                ));
             }
         }
     }

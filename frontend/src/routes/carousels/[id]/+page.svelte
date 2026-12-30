@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy, onMount } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import { page } from '$app/state';
 	import { goto } from '$app/navigation';
 	import { api } from '#lib/api.ts';
@@ -51,6 +51,7 @@
 	let loadingPreflight = $state(false);
 	let convertingJpeg = $state(false);
 	let publishingNow = $state(false);
+	let slideBusy = $state(false);
 	let loading = $state(true);
 	let saving = $state(false);
 	let uploading = $state(false);
@@ -70,19 +71,29 @@
 
 	const liveHashtags = $derived(normalizeHashtagsInput(hashtagsText));
 	const overdue = $derived(detail ? isScheduleOverdue(detail.scheduled_at, detail.status) : false);
+	const anyBusy = $derived(saving || uploading || convertingJpeg || publishingNow || slideBusy);
 
-	async function loadPreflight(carouselId: string) {
+	let loadSeq = 0;
+	let lastLoadedId = '';
+	let destroyed = false;
+
+	async function loadPreflight(carouselId: string, seq = loadSeq) {
 		loadingPreflight = true;
 		try {
-			preflight = await api.getCarouselInstagramPreflight(carouselId);
+			const res = await api.getCarouselInstagramPreflight(carouselId);
+			if (destroyed || seq !== loadSeq) return;
+			preflight = res;
 		} catch {
+			if (destroyed || seq !== loadSeq) return;
 			preflight = null;
 		} finally {
-			loadingPreflight = false;
+			if (!destroyed && seq === loadSeq) {
+				loadingPreflight = false;
+			}
 		}
 	}
 
-	function syncFromDetail(d: CarouselDetail) {
+	function syncFromDetail(d: CarouselDetail, seq = loadSeq) {
 		detail = d;
 		title = d.title;
 		caption = d.caption;
@@ -98,7 +109,23 @@
 			alts[s.id] = s.alt_text;
 		}
 		slideAlts = alts;
-		void loadPreflight(d.id);
+		void loadPreflight(d.id, seq);
+	}
+
+	function syncSlidesOnly(d: CarouselDetail, seq = loadSeq, updatedSlideId?: string) {
+		detail = d;
+		const alts: Record<string, string> = {};
+		for (const s of d.slides) {
+			if (updatedSlideId && s.id === updatedSlideId) {
+				alts[s.id] = s.alt_text;
+			} else if (Object.prototype.hasOwnProperty.call(slideAlts, s.id)) {
+				alts[s.id] = slideAlts[s.id];
+			} else {
+				alts[s.id] = s.alt_text;
+			}
+		}
+		slideAlts = alts;
+		void loadPreflight(d.id, seq);
 	}
 
 	let publishPollTimer: ReturnType<typeof setInterval> | null = null;
@@ -112,23 +139,28 @@
 		pollInFlight = false;
 	}
 
-	function startPublishPolling(carouselId: string) {
+	function startPublishPolling(carouselId: string, seq = loadSeq) {
 		if (publishPollTimer) return;
 		publishPollTimer = setInterval(async () => {
-			if (pollInFlight) return;
+			if (pollInFlight || destroyed || seq !== loadSeq) return;
 			pollInFlight = true;
 			try {
 				const fresh = await api.getCarousel(carouselId);
+				if (destroyed || seq !== loadSeq) return;
 				if (fresh.status === 'published') {
 					stopPublishPolling();
-					syncFromDetail(fresh);
+					syncSlidesOnly(fresh, seq);
 					await inbox.refresh();
 					toast.success('Carousel berhasil dipublish ke Instagram!');
 				} else if (fresh.status === 'failed') {
 					stopPublishPolling();
-					syncFromDetail(fresh);
+					syncSlidesOnly(fresh, seq);
 					await inbox.refresh();
 					toast.error(fresh.last_error || 'Publish Instagram gagal.');
+				} else if (fresh.status !== 'publishing') {
+					stopPublishPolling();
+					syncSlidesOnly(fresh, seq);
+					await inbox.refresh();
 				} else {
 					detail = fresh;
 				}
@@ -141,76 +173,96 @@
 	}
 
 	onDestroy(() => {
+		destroyed = true;
 		stopPublishPolling();
 	});
 
-	async function loadDetail() {
-		if (!id) return;
+	async function loadDetail(targetId = id) {
+		if (!targetId) return;
+		stopPublishPolling();
+		const seq = ++loadSeq;
 		loading = true;
 		try {
-			const d = await api.getCarousel(id);
-			syncFromDetail(d);
+			const d = await api.getCarousel(targetId);
+			if (destroyed || seq !== loadSeq) return;
+			syncFromDetail(d, seq);
 			if (d.status === 'publishing') {
-				startPublishPolling(d.id);
-			} else {
-				stopPublishPolling();
+				startPublishPolling(d.id, seq);
 			}
 		} catch (err) {
+			if (destroyed || seq !== loadSeq) return;
+			detail = null;
 			toast.error(err instanceof Error ? err.message : 'Gagal memuat carousel');
 		} finally {
-			loading = false;
+			if (!destroyed && seq === loadSeq) {
+				loading = false;
+			}
 		}
 	}
 
 	async function handleConvertAllToJpeg() {
-		if (!detail || !preflight || preflight.non_jpeg_slide_ids.length === 0) return;
+		if (!detail || !preflight || preflight.non_jpeg_slide_ids.length === 0 || anyBusy) return;
+		const seq = loadSeq;
+		const carouselId = detail.id;
+		const targetSlides = detail.slides.filter((s) =>
+			preflight?.non_jpeg_slide_ids.includes(s.id)
+		);
+		let latest: CarouselDetail | null = null;
 		convertingJpeg = true;
 		try {
-			const targetSlides = detail.slides.filter((s) =>
-				preflight?.non_jpeg_slide_ids.includes(s.id)
-			);
-			let latest: CarouselDetail | null = null;
 			for (const slide of targetSlides) {
-				const rawBlob = await api.getSlideRawBlob(detail.id, slide.id);
+				const rawBlob = await api.getSlideRawBlob(carouselId, slide.id);
 				const jpegFile = await convertBlobToJpegFile(rawBlob, slide.filename, 0.92);
-				latest = await api.replaceSlideFile(detail.id, slide.id, jpegFile);
-			}
-			if (latest) {
-				syncFromDetail(latest);
+				latest = await api.replaceSlideFile(carouselId, slide.id, jpegFile);
+				if (destroyed || seq !== loadSeq) return;
 			}
 			toast.success(`${targetSlides.length} slide dikonversi ke JPEG dan siap publish Instagram API.`);
 		} catch (err) {
-			toast.error(err instanceof Error ? err.message : 'Gagal mengonversi slide ke JPEG');
+			if (!destroyed && seq === loadSeq) {
+				toast.error(err instanceof Error ? err.message : 'Gagal mengonversi slide ke JPEG');
+			}
 		} finally {
-			convertingJpeg = false;
+			if (latest && !destroyed && seq === loadSeq) {
+				syncSlidesOnly(latest, seq);
+			}
+			if (!destroyed && seq === loadSeq) {
+				convertingJpeg = false;
+			}
 		}
 	}
 
 	async function handlePublishNow() {
-		if (!detail) return;
+		if (!detail || anyBusy) return;
+		const seq = loadSeq;
+		const carouselId = detail.id;
 		publishingNow = true;
 		try {
-			const updated = await api.publishCarouselNow(detail.id, true, true);
-			syncFromDetail(updated);
+			const updated = await api.publishCarouselNow(carouselId, true, true);
+			if (destroyed || seq !== loadSeq) return;
+			syncSlidesOnly(updated, seq);
 			await inbox.refresh();
 			if (updated.status === 'publishing') {
 				toast.success('Sedang mengirim carousel ke Instagram di latar belakang...');
-				startPublishPolling(updated.id);
+				startPublishPolling(updated.id, seq);
 			} else if (updated.status === 'published') {
 				stopPublishPolling();
 				toast.success('Carousel berhasil dipublikasikan ke Instagram via Unified Login!');
 			}
 		} catch (err) {
+			if (destroyed || seq !== loadSeq) return;
 			toast.error(err instanceof Error ? err.message : 'Gagal mempublikasikan ke Instagram');
-			await loadDetail();
+			await loadDetail(carouselId);
 		} finally {
-			publishingNow = false;
+			if (!destroyed && seq === loadSeq) {
+				publishingNow = false;
+			}
 		}
 	}
 
 	async function saveMetadata(e?: SubmitEvent) {
 		e?.preventDefault();
-		if (!detail) return;
+		if (!detail || anyBusy) return;
+		const seq = loadSeq;
 		saving = true;
 		try {
 			const updated = await api.updateCarousel(detail.id, {
@@ -224,117 +276,186 @@
 				scheduled_at: fromLocalDatetimeInputValue(scheduledLocal),
 				external_id: externalId.trim() || null
 			});
-			syncFromDetail(updated);
+			if (destroyed || seq !== loadSeq) return;
+			syncFromDetail(updated, seq);
 			toast.success('Perubahan metadata tersimpan');
 		} catch (err) {
-			toast.error(err instanceof Error ? err.message : 'Gagal menyimpan perubahan');
+			if (!destroyed && seq === loadSeq) {
+				toast.error(err instanceof Error ? err.message : 'Gagal menyimpan perubahan');
+			}
 		} finally {
-			saving = false;
+			if (!destroyed && seq === loadSeq) {
+				saving = false;
+			}
 		}
 	}
 
 	async function changeStatus(next: CarouselStatus) {
-		if (!detail) return;
+		if (!detail || anyBusy) return;
+		const seq = loadSeq;
+		stopPublishPolling();
 		saving = true;
 		try {
 			const updated = await api.updateCarousel(detail.id, { status: next });
-			syncFromDetail(updated);
+			if (destroyed || seq !== loadSeq) return;
+			syncSlidesOnly(updated, seq);
 			await inbox.refresh();
 			toast.success(`Status diubah menjadi ${next}`);
 		} catch (err) {
-			toast.error(err instanceof Error ? err.message : 'Gagal mengubah status');
+			if (!destroyed && seq === loadSeq) {
+				toast.error(err instanceof Error ? err.message : 'Gagal mengubah status');
+			}
 		} finally {
-			saving = false;
+			if (!destroyed && seq === loadSeq) {
+				saving = false;
+			}
 		}
 	}
 
 	async function handleUnlock() {
-		if (!detail) return;
+		if (!detail || anyBusy) return;
+		const seq = loadSeq;
+		stopPublishPolling();
 		saving = true;
 		try {
 			const updated = await api.unlockCarousel(detail.id);
-			syncFromDetail(updated);
+			if (destroyed || seq !== loadSeq) return;
+			syncSlidesOnly(updated, seq);
+			await inbox.refresh();
 			toast.success('Carousel di-unlock dan dikembalikan ke Ready');
 		} catch (err) {
-			toast.error(err instanceof Error ? err.message : 'Gagal unlock carousel');
+			if (!destroyed && seq === loadSeq) {
+				toast.error(err instanceof Error ? err.message : 'Gagal unlock carousel');
+			}
 		} finally {
-			saving = false;
+			if (!destroyed && seq === loadSeq) {
+				saving = false;
+			}
 		}
 	}
 
 	async function handleAddSlides(e: Event) {
-		if (!detail) return;
+		if (!detail || anyBusy) return;
 		const input = e.currentTarget as HTMLInputElement;
 		const files = Array.from(input.files ?? []);
 		input.value = '';
 		if (files.length === 0) return;
 
+		const seq = loadSeq;
 		uploading = true;
 		try {
 			const updated = await api.addSlides(detail.id, files);
-			syncFromDetail(updated);
+			if (destroyed || seq !== loadSeq) return;
+			syncSlidesOnly(updated, seq);
 			toast.success(`${files.length} slide berhasil ditambahkan`);
 		} catch (err) {
-			toast.error(err instanceof Error ? err.message : 'Gagal upload slide');
+			if (!destroyed && seq === loadSeq) {
+				toast.error(err instanceof Error ? err.message : 'Gagal upload slide');
+			}
 		} finally {
-			uploading = false;
+			if (!destroyed && seq === loadSeq) {
+				uploading = false;
+			}
 		}
 	}
 
 	async function moveSlide(index: number, delta: number) {
-		if (!detail) return;
+		if (!detail || anyBusy) return;
 		const target = index + delta;
 		if (target < 0 || target >= detail.slides.length) return;
 		const orderedIds = detail.slides.map((s) => s.id);
 		const [moved] = orderedIds.splice(index, 1);
 		orderedIds.splice(target, 0, moved);
 
+		const seq = loadSeq;
+		slideBusy = true;
 		try {
 			const updated = await api.reorderSlides(detail.id, orderedIds);
-			syncFromDetail(updated);
+			if (destroyed || seq !== loadSeq) return;
+			syncSlidesOnly(updated, seq);
 			toast.success('Urutan slide diperbarui');
 		} catch (err) {
-			toast.error(err instanceof Error ? err.message : 'Gagal mengubah urutan slide');
+			if (!destroyed && seq === loadSeq) {
+				toast.error(err instanceof Error ? err.message : 'Gagal mengubah urutan slide');
+			}
+		} finally {
+			if (!destroyed && seq === loadSeq) {
+				slideBusy = false;
+			}
 		}
 	}
 
 	async function saveSlideAlt(slideId: string) {
-		if (!detail) return;
+		if (!detail || anyBusy) return;
+		const seq = loadSeq;
+		slideBusy = true;
 		try {
 			const updated = await api.updateSlideAlt(detail.id, slideId, slideAlts[slideId] ?? '');
-			syncFromDetail(updated);
+			if (destroyed || seq !== loadSeq) return;
+			syncSlidesOnly(updated, seq, slideId);
 			toast.success('Alt text slide disimpan');
 		} catch (err) {
-			toast.error(err instanceof Error ? err.message : 'Gagal menyimpan alt text');
+			if (!destroyed && seq === loadSeq) {
+				toast.error(err instanceof Error ? err.message : 'Gagal menyimpan alt text');
+			}
+		} finally {
+			if (!destroyed && seq === loadSeq) {
+				slideBusy = false;
+			}
 		}
 	}
 
 	async function removeSlide(slideId: string) {
-		if (!detail) return;
+		if (!detail || anyBusy) return;
+		const seq = loadSeq;
+		slideBusy = true;
 		try {
 			const updated = await api.deleteSlide(detail.id, slideId);
-			syncFromDetail(updated);
+			if (destroyed || seq !== loadSeq) return;
+			syncSlidesOnly(updated, seq);
 			toast.success('Slide dihapus dari database & storage');
 		} catch (err) {
-			toast.error(err instanceof Error ? err.message : 'Gagal menghapus slide');
+			if (!destroyed && seq === loadSeq) {
+				toast.error(err instanceof Error ? err.message : 'Gagal menghapus slide');
+			}
+		} finally {
+			if (!destroyed && seq === loadSeq) {
+				slideBusy = false;
+			}
 		}
 	}
 
 	async function confirmHardDelete() {
-		if (!detail) return;
+		if (!detail || anyBusy) return;
+		stopPublishPolling();
 		saving = true;
 		try {
 			await api.deleteCarousel(detail.id);
+			await inbox.refresh();
 			toast.success('Carousel dan seluruh file slide dihapus permanen');
 			goto('/');
 		} catch (err) {
-			toast.error(err instanceof Error ? err.message : 'Gagal menghapus carousel');
-			saving = false;
+			if (!destroyed) {
+				toast.error(err instanceof Error ? err.message : 'Gagal menghapus carousel');
+				saving = false;
+			}
 		}
 	}
 
-	onMount(() => {
-		loadDetail();
+	$effect(() => {
+		const nextId = id;
+		if (!nextId || nextId === lastLoadedId) return;
+		lastLoadedId = nextId;
+		showDeleteConfirm = false;
+		saving = false;
+		uploading = false;
+		convertingJpeg = false;
+		publishingNow = false;
+		slideBusy = false;
+		void loadDetail(nextId);
+		return () => {
+			stopPublishPolling();
+		};
 	});
 </script>
 
@@ -459,7 +580,7 @@
 						<p class="opacity-90 font-mono text-xs mt-0.5">{detail.last_error || 'Unknown error'}</p>
 					</div>
 				</div>
-				<button type="button" onclick={handleUnlock} class="btn-cobalt text-xs shrink-0">
+				<button type="button" onclick={handleUnlock} class="btn-cobalt text-xs shrink-0" disabled={anyBusy}>
 					<Unlock class="h-3.5 w-3.5" />
 					Reset ke Ready
 				</button>
@@ -478,7 +599,7 @@
 						</p>
 					</div>
 				</div>
-				<button type="button" onclick={handleUnlock} class="btn-ghost text-xs shrink-0">
+				<button type="button" onclick={handleUnlock} class="btn-ghost text-xs shrink-0" disabled={anyBusy}>
 					<Unlock class="h-3.5 w-3.5" />
 					Force Unlock
 				</button>
@@ -662,7 +783,7 @@
 												placeholder="Alt text untuk aksesibilitas..."
 												bind:value={slideAlts[slide.id]}
 											/>
-											<button type="button" onclick={() => saveSlideAlt(slide.id)} class="btn-ghost text-xs py-1 px-2.5 shrink-0">
+											<button type="button" onclick={() => saveSlideAlt(slide.id)} disabled={anyBusy} class="btn-ghost text-xs py-1 px-2.5 shrink-0">
 												Simpan
 											</button>
 										</div>
@@ -671,13 +792,13 @@
 												{slide.url}
 											</a>
 											<div class="flex items-center gap-1 shrink-0">
-												<button type="button" onclick={() => moveSlide(idx, -1)} disabled={idx === 0} class="btn-ghost p-1.5" aria-label="Pindah ke atas">
+												<button type="button" onclick={() => moveSlide(idx, -1)} disabled={anyBusy || idx === 0} class="btn-ghost p-1.5" aria-label="Pindah ke atas">
 													<ArrowUp class="h-3.5 w-3.5" />
 												</button>
-												<button type="button" onclick={() => moveSlide(idx, 1)} disabled={idx === detail.slides.length - 1} class="btn-ghost p-1.5" aria-label="Pindah ke bawah">
+												<button type="button" onclick={() => moveSlide(idx, 1)} disabled={anyBusy || idx === detail.slides.length - 1} class="btn-ghost p-1.5" aria-label="Pindah ke bawah">
 													<ArrowDown class="h-3.5 w-3.5" />
 												</button>
-												<button type="button" onclick={() => removeSlide(slide.id)} class="btn-danger p-1.5" aria-label="Hapus slide">
+												<button type="button" onclick={() => removeSlide(slide.id)} disabled={anyBusy} class="btn-danger p-1.5" aria-label="Hapus slide">
 													<Trash2 class="h-3.5 w-3.5" />
 												</button>
 											</div>
@@ -837,7 +958,7 @@
 				<strong>{detail.title}</strong> beserta <strong>{detail.slides.length} file slide</strong> akan dihapus permanen dari SQLite dan Cloudflare R2 / storage. Kalau cuma mau menyembunyikan, pakai tombol <em>Archive</em>.
 			</p>
 			<div class="flex justify-end gap-2 pt-2">
-				<button type="button" onclick={() => (showDeleteConfirm = false)} class="btn-ghost">
+				<button type="button" onclick={() => (showDeleteConfirm = false)} disabled={saving} class="btn-ghost">
 					Batal
 				</button>
 				<button type="button" onclick={confirmHardDelete} class="btn-danger" disabled={saving}>

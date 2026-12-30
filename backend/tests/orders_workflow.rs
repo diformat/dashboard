@@ -1870,3 +1870,587 @@ async fn test_order_permission_enrichment_and_workplace_notes() {
         .unwrap();
     assert_eq!(del_exec.status(), StatusCode::NO_CONTENT);
 }
+
+#[tokio::test]
+async fn wa_sync_and_hardened_photo_upload_flow() {
+    let (app, _tmp) = setup_app().await;
+    let jwt = login_admin(&app).await;
+
+    // 1. Create an order
+    let boundary = "----WA-SYNC-BOUNDARY";
+    let body = build_multipart(
+        boundary,
+        &[
+            ("client_name", "Rina Kusuma"),
+            ("client_wa", "081277778888"),
+            ("report_type", "pkl"),
+            ("package_type", "paket_lengkap"),
+            ("deadline_at", "2099-02-01T10:00:00Z"),
+            ("raw_notes", "Catatan singkat hari pertama PKL saja."),
+            (
+                "guideline_text",
+                "A4 margin 4-4-3-3 Times New Roman 12pt spasi 1.5",
+            ),
+        ],
+        &[],
+    );
+    let create_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/orders")
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={boundary}"),
+                )
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(create_res.status(), StatusCode::CREATED);
+    let created = json_body(create_res).await;
+    let order_id = created["id"].as_str().unwrap().to_string();
+
+    // 2. Submit a worker quote whose wa_reply_draft falsely claims "udah lengkap"
+    let quote_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/worker/quote"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "stage": "quote",
+                        "extracted_guideline": {
+                            "margin_cm": { "top": 4.0, "left": 4.0, "bottom": 3.0, "right": 3.0 },
+                            "paper_size": "A4",
+                            "font_family": "Times New Roman",
+                            "font_size": 12.0,
+                            "line_spacing": 1.5,
+                            "roman_sections": ["Halaman Pengesahan", "Daftar Isi"],
+                            "arabic_start_chapter": "BAB I PENDAHULUAN",
+                            "required_chapters": ["BAB I PENDAHULUAN", "BAB II PROFIL"],
+                            "missing_materials": ["Logo kampus resmi belum dikirim"]
+                        },
+                        "quote_estimate": {
+                            "base_price_idr": 120000,
+                            "estimated_pages": 14,
+                            "urgency_level": "reguler",
+                            "urgency_multiplier": 0.0,
+                            "urgency_fee_idr": 0,
+                            "complexity_fee_idr": 0,
+                            "total_price_idr": 120000,
+                            "breakdown": [{ "label": "Paket Lengkap", "amount_idr": 120000 }],
+                            "rationale": "Standar."
+                        },
+                        "wa_reply_draft": "Halo kak Rina! Semua bahan utama udah lengkap nih, siap gas!"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(quote_res.status(), StatusCode::OK);
+    let q_json = json_body(quote_res).await;
+    let q_wa = q_json["wa_reply_draft"].as_str().unwrap();
+    assert!(
+        !q_wa.to_lowercase().contains("udah lengkap"),
+        "WA draft must not falsely claim complete: {q_wa}"
+    );
+    assert!(q_wa.contains("Logo kampus resmi belum dikirim"));
+
+    // Move order to quoted by approving quote gate
+    let q_perm_id = q_json["pending_permissions"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let app_q = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/permissions/{q_perm_id}/decide"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "decision": "approve" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(app_q.status(), StatusCode::OK);
+
+    // 3. Submit outline with yellow needs_confirmation_items -> syncs wa_reply_draft & missing_items_wa
+    let outline_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/worker/outline"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "stage": "outline",
+                        "outline": [
+                            {
+                                "number": 1,
+                                "title": "BAB II PROFIL",
+                                "numbering_type": "arabic",
+                                "subsections": [{
+                                    "title": "2.1 Profil Instansi",
+                                    "bullet_points": ["Visi misi"],
+                                    "needs_confirmation_items": ["Struktur organisasi terbaru"]
+                                }]
+                            }
+                        ]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outline_res.status(), StatusCode::OK);
+    let o_json = json_body(outline_res).await;
+    let o_wa = o_json["wa_reply_draft"].as_str().unwrap();
+    assert!(o_wa.contains("Struktur organisasi terbaru"));
+    let o_perm_missing = o_json["pending_permissions"][0]["payload"]["missing_items_wa"]
+        .as_str()
+        .unwrap();
+    assert!(o_perm_missing.contains("Struktur organisasi terbaru"));
+
+    // 4. Upload .jfif photo and extensionless JPEG via magic bytes
+    let tiny_jpeg = vec![
+        0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01, 0x01, 0x00, 0x00,
+        0x01, 0x00, 0x01, 0x00, 0x00, 0xFF, 0xD9,
+    ];
+    let p_boundary = "----PHOTO-HARDEN";
+    let p_body = build_multipart(
+        p_boundary,
+        &[],
+        &[
+            ("photo", "wa_download.jfif", "image/jpeg", tiny_jpeg.clone()),
+            (
+                "photo",
+                "camera_blob",
+                "application/octet-stream",
+                tiny_jpeg,
+            ),
+        ],
+    );
+    let up_res = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/files"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={p_boundary}"),
+                )
+                .body(Body::from(p_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(up_res.status(), StatusCode::OK);
+    let up_json = json_body(up_res).await;
+    let photos: Vec<&serde_json::Value> = up_json["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["file_kind"] == "photo")
+        .collect();
+    assert_eq!(photos.len(), 2);
+}
+
+#[tokio::test]
+async fn test_audit_security_and_consistency_regressions() {
+    let (app, _tmp) = setup_app().await;
+    let jwt = login_admin(&app).await;
+    let deadline = (Utc::now() + Duration::days(3)).to_rfc3339();
+
+    let make_key = |app: Router, jwt: String, name: &'static str, scopes: Vec<&'static str>| async move {
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/api/v1/api-keys")
+                    .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        json!({ "name": name, "scopes": scopes }).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::CREATED);
+        json_body(resp).await["raw_key"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+
+    let research_key = make_key(
+        app.clone(),
+        jwt.clone(),
+        "research-only",
+        vec!["research:read"],
+    )
+    .await;
+    let orders_key = make_key(
+        app.clone(),
+        jwt.clone(),
+        "orders-worker",
+        vec!["orders:read", "orders:write"],
+    )
+    .await;
+    let designer_key = make_key(
+        app.clone(),
+        jwt.clone(),
+        "designer-worker",
+        vec!["carousels:read", "carousels:write"],
+    )
+    .await;
+
+    // 1. Create an order (triggers pending `order_quote` permission)
+    let ob = "----AUDIT-ORD";
+    let o_body = build_multipart(
+        ob,
+        &[
+            ("client_name", "Dina Audit"),
+            ("client_wa", "081299990001"),
+            ("report_type", "pkl"),
+            ("package_type", "paket_lengkap"),
+            ("deadline_at", &deadline),
+            ("raw_notes", "Catatan kegiatan audit sistem arsip harian."),
+            ("guideline_text", "A4 margin 4-4-3-3 Times New Roman 12pt"),
+        ],
+        &[],
+    );
+    let o_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/orders")
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={ob}"),
+                )
+                .body(Body::from(o_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(o_resp.status(), StatusCode::CREATED);
+    let order_id = json_body(o_resp).await["id"].as_str().unwrap().to_string();
+
+    // 2. Create a second order and transition it to `completed_acc`
+    let o2_body = build_multipart(
+        ob,
+        &[
+            ("client_name", "Eko Completed"),
+            ("client_wa", "081299990002"),
+            ("report_type", "kkn"),
+            ("package_type", "paket_rapi"),
+            ("deadline_at", &deadline),
+            ("raw_notes", "Order sudah selesai."),
+        ],
+        &[],
+    );
+    let o2_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/orders")
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={ob}"),
+                )
+                .body(Body::from(o2_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(o2_resp.status(), StatusCode::CREATED);
+    let done_order_id = json_body(o2_resp).await["id"].as_str().unwrap().to_string();
+    let tr_done = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{done_order_id}/state"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "target_status": "completed_acc" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(tr_done.status(), StatusCode::OK);
+
+    // `GET /api/v1/orders?status=active` excludes completed_acc
+    let active_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/orders?status=active")
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(active_resp.status(), StatusCode::OK);
+    let active_items = json_body(active_resp).await["items"]
+        .as_array()
+        .unwrap()
+        .clone();
+    assert!(active_items.iter().any(|o| o["id"] == order_id));
+    assert!(!active_items.iter().any(|o| o["id"] == done_order_id));
+
+    // 3. Create an `in_review` carousel (triggers pending `carousel_publish` permission)
+    let cb = "----AUDIT-CAR";
+    let c_body = build_multipart(
+        cb,
+        &[("title", "Carousel Audit RBAC"), ("status", "in_review")],
+        &[],
+    );
+    let c_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/carousels")
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={cb}"),
+                )
+                .body(Body::from(c_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(c_resp.status(), StatusCode::CREATED);
+    let carousel_id = json_body(c_resp).await["id"].as_str().unwrap().to_string();
+
+    // 4. Cross-scope isolation: `research:read` key cannot see order_quote or carousel_publish
+    let r_perms = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/permissions?status=pending")
+                .header(header::AUTHORIZATION, format!("Bearer {research_key}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(r_perms.status(), StatusCode::OK);
+    let r_perms_json = json_body(r_perms).await;
+    assert_eq!(r_perms_json["pending_count"], 0);
+    assert_eq!(r_perms_json["items"].as_array().unwrap().len(), 0);
+
+    // 5. RBAC 403 checks for non-admin API keys
+    let ord_status_bypass = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/orders/{order_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {orders_key}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "status": "quoted" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ord_status_bypass.status(), StatusCode::FORBIDDEN);
+
+    let car_status_bypass = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/carousels/{carousel_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {designer_key}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(json!({ "status": "ready" }).to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(car_status_bypass.status(), StatusCode::FORBIDDEN);
+
+    let note_spoof = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/workplace/notes")
+                .header(header::AUTHORIZATION, format!("Bearer {research_key}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "content": "Fake exec note",
+                        "author_role": "executive"
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(note_spoof.status(), StatusCode::FORBIDDEN);
+
+    // 6. DELETE /api/v1/carousels/{id} removes orphaned pending permission_requests
+    let admin_perms_before = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/permissions?status=pending&gate_type=carousel_publish")
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        json_body(admin_perms_before).await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+
+    let del_c = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("DELETE")
+                .uri(format!("/api/v1/carousels/{carousel_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(del_c.status(), StatusCode::NO_CONTENT);
+
+    let admin_perms_after = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/v1/permissions?status=pending&gate_type=carousel_publish")
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        json_body(admin_perms_after).await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+
+    // 7. `javascript:` preview_urls rejected with 400 Bad Request on worker QA stage
+    let to_draft = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/state"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "target_status": "drafting" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(to_draft.status(), StatusCode::OK);
+
+    let fake_docx = b"PK\x03\x04minimal-docx-zip-header".to_vec();
+    let db = "----AUDIT-DOCX";
+    let d_body = build_multipart(
+        db,
+        &[],
+        &[(
+            "docx",
+            "laporan.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            fake_docx,
+        )],
+    );
+    let up_docx = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/docx"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    format!("multipart/form-data; boundary={db}"),
+                )
+                .body(Body::from(d_body))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(up_docx.status(), StatusCode::OK);
+
+    let bad_qa = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/worker/qa"))
+                .header(header::AUTHORIZATION, format!("Bearer {orders_key}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "stage": "qa",
+                        "preview_urls": ["javascript:alert(1)"],
+                        "qa_report": {
+                            "score": 88,
+                            "passed": true,
+                            "summary": "OK",
+                            "typos": [],
+                            "term_consistency": [],
+                            "chapter_completeness": [],
+                            "confirmation_markers": [],
+                            "checklist": []
+                        }
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(bad_qa.status(), StatusCode::BAD_REQUEST);
+}

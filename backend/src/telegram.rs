@@ -293,20 +293,46 @@ fn sanitize_tg_error(raw: &str, bot_token: &str) -> String {
     truncate_chars(&cleaned, 240)
 }
 
+pub fn validate_bot_token(token: &str) -> Result<String, AppError> {
+    let trimmed = token.trim();
+    let Some((id_part, secret_part)) = trimmed.split_once(':') else {
+        return Err(AppError::BadRequest(
+            "Format Bot Token Telegram tidak valid (harus '<id>:<token>').".to_string(),
+        ));
+    };
+    if id_part.is_empty() || !id_part.chars().all(|c| c.is_ascii_digit()) {
+        return Err(AppError::BadRequest(
+            "Format Bot Token Telegram tidak valid (bagian ID harus angka).".to_string(),
+        ));
+    }
+    if secret_part.len() < 10
+        || !secret_part
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(AppError::BadRequest(
+            "Format Bot Token Telegram tidak valid (mengandung karakter tidak diizinkan)."
+                .to_string(),
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
 pub async fn fetch_bot_info(
     api_base_url: &str,
     bot_token: &str,
 ) -> Result<TelegramBotInfo, AppError> {
+    let safe_token = validate_bot_token(bot_token)?;
     let client = build_http_client().map_err(AppError::Internal)?;
     let url = format!(
         "{}/bot{}/getMe",
         api_base_url.trim_end_matches('/'),
-        bot_token.trim()
+        safe_token
     );
     let resp = client.get(&url).send().await.map_err(|e| {
         AppError::BadGateway(format!(
             "Gagal menghubungi Telegram API: {}",
-            sanitize_tg_error(&e.to_string(), bot_token)
+            sanitize_tg_error(&e.to_string(), &safe_token)
         ))
     })?;
     let status = resp.status();
@@ -317,7 +343,7 @@ pub async fn fetch_bot_info(
             .get("description")
             .and_then(Value::as_str)
             .unwrap_or("Bot Token Telegram tidak valid");
-        let safe_desc = sanitize_tg_error(desc, bot_token);
+        let safe_desc = sanitize_tg_error(desc, &safe_token);
         if matches!(status.as_u16(), 401 | 404) {
             return Err(AppError::BadRequest(format!(
                 "Bot Token Telegram ditolak: {safe_desc}"
@@ -345,17 +371,18 @@ pub async fn detect_recent_chats(
     api_base_url: &str,
     bot_token: &str,
 ) -> Result<TelegramDetectChatsResponse, AppError> {
-    let bot_info = fetch_bot_info(api_base_url, bot_token).await?;
+    let safe_token = validate_bot_token(bot_token)?;
+    let bot_info = fetch_bot_info(api_base_url, &safe_token).await?;
     let client = build_http_client().map_err(AppError::Internal)?;
     let url = format!(
-        "{}/bot{}/getUpdates?limit=25",
+        "{}/bot{}/getUpdates?offset=-25&limit=25",
         api_base_url.trim_end_matches('/'),
-        bot_token.trim()
+        safe_token
     );
     let resp = client.get(&url).send().await.map_err(|e| {
         AppError::BadGateway(format!(
             "Gagal membaca update bot Telegram: {}",
-            sanitize_tg_error(&e.to_string(), bot_token)
+            sanitize_tg_error(&e.to_string(), &safe_token)
         ))
     })?;
     let status = resp.status();
@@ -375,7 +402,7 @@ pub async fn detect_recent_chats(
             .unwrap_or("Unknown error");
         return Err(AppError::BadGateway(format!(
             "Telegram getUpdates gagal ({status}): {}",
-            sanitize_tg_error(desc, bot_token)
+            sanitize_tg_error(desc, &safe_token)
         )));
     }
 
@@ -469,7 +496,7 @@ pub async fn send_telegram_html_message(
     });
 
     if let Some((label, link)) = button {
-        if link.starts_with("https://") {
+        if crate::instagram::is_public_https_media_url(link) {
             payload["reply_markup"] = json!({
                 "inline_keyboard": [[{ "text": label, "url": link }]]
             });
@@ -506,12 +533,22 @@ pub async fn send_telegram_html_message(
 async fn record_delivery_result(pool: &SqlitePool, sent_ok: bool, err_msg: Option<&str>) {
     let now = Utc::now().to_rfc3339();
     if sent_ok {
-        let _ = sqlx::query(
-            "UPDATE telegram_settings SET last_sent_at = ?, last_error = NULL WHERE id = 1",
-        )
-        .bind(&now)
-        .execute(pool)
-        .await;
+        if let Some(msg) = err_msg {
+            let _ = sqlx::query(
+                "UPDATE telegram_settings SET last_sent_at = ?, last_error = ? WHERE id = 1",
+            )
+            .bind(&now)
+            .bind(truncate_chars(msg, 300))
+            .execute(pool)
+            .await;
+        } else {
+            let _ = sqlx::query(
+                "UPDATE telegram_settings SET last_sent_at = ?, last_error = NULL WHERE id = 1",
+            )
+            .bind(&now)
+            .execute(pool)
+            .await;
+        }
     } else if let Some(msg) = err_msg {
         let _ = sqlx::query("UPDATE telegram_settings SET last_error = ? WHERE id = 1")
             .bind(truncate_chars(msg, 300))

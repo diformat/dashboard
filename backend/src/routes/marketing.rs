@@ -107,6 +107,18 @@ pub async fn list_marketing_reports(
         .map(|s| s.trim().to_ascii_lowercase())
         .filter(|s| !s.is_empty() && s != "all");
 
+    let mut count_qb: QueryBuilder<Sqlite> =
+        QueryBuilder::new("SELECT COUNT(*) FROM marketing_weekly_reports WHERE 1=1");
+    if let Some(ref ch) = channel_filter {
+        count_qb
+            .push(" AND channel = ")
+            .push_bind(normalize_channel(Some(ch)));
+    }
+    if let Some(ref st) = status_filter {
+        count_qb.push(" AND status = ").push_bind(st.clone());
+    }
+    let (total,): (i64,) = count_qb.build_query_as().fetch_one(&state.pool).await?;
+
     let mut qb: QueryBuilder<Sqlite> = QueryBuilder::new(
         "SELECT id, week_label, period_start, period_end, channel, title, executive_summary, short_note, \
          metrics_json, analysis_points_json, action_items_json, top_content_json, data_source, \
@@ -124,7 +136,6 @@ pub async fn list_marketing_reports(
         .push_bind(limit);
 
     let rows: Vec<MarketingReportRow> = qb.build_query_as().fetch_all(&state.pool).await?;
-    let total = rows.len() as i64;
     let items = rows.into_iter().map(row_to_dto).collect();
     Ok(Json(MarketingReportListResponse { items, total }))
 }
@@ -236,6 +247,8 @@ pub async fn update_marketing_report(
 
     let (ack_by, ack_at) = if next_status == MarketingReportStatus::Acknowledged {
         (Some(actor_label.clone()), Some(now.clone()))
+    } else if next_status == MarketingReportStatus::RevisionRequested {
+        (None, None)
     } else {
         (existing.acknowledged_by, existing.acknowledged_at)
     };

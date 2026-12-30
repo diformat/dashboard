@@ -14,8 +14,8 @@ use crate::{
     },
     telegram::{
         default_notify_gates, detect_recent_chats, fetch_bot_info, load_effective_telegram_config,
-        load_settings_row, parse_chat_ids_csv, send_to_all_chats, validate_chat_id,
-        ALL_NOTIFY_GATES,
+        load_settings_row, parse_chat_ids_csv, send_to_all_chats, validate_bot_token,
+        validate_chat_id, ALL_NOTIFY_GATES,
     },
     AppState,
 };
@@ -77,13 +77,9 @@ pub async fn update_telegram_config(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        if !raw_token.contains(':') || raw_token.chars().any(char::is_whitespace) {
-            return Err(AppError::BadRequest(
-                "Format Bot Token Telegram tidak valid (contoh: 123456789:AAH...).".to_string(),
-            ));
-        }
-        let bot_info = fetch_bot_info(&state.config.telegram.api_base_url, raw_token).await?;
-        let encrypted = encrypt_token(&state.config, raw_token)?;
+        let safe_token = validate_bot_token(raw_token)?;
+        let bot_info = fetch_bot_info(&state.config.telegram.api_base_url, &safe_token).await?;
+        let encrypted = encrypt_token(&state.config, &safe_token)?;
         (Some(encrypted), bot_info.username)
     } else {
         (
@@ -235,7 +231,7 @@ pub async fn detect_telegram_chats(
         .filter(|s| !s.is_empty());
 
     let token = if let Some(t) = override_token {
-        t
+        validate_bot_token(&t)?
     } else {
         let cfg = load_effective_telegram_config(&state).await?;
         cfg.bot_token.ok_or_else(|| {
@@ -293,16 +289,17 @@ pub async fn send_telegram_test(
         ));
     }
 
-    let custom_msg = req
+    let raw_custom_msg = req
         .message
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("Notifikasi real-time diformat.id aktif! Setiap laporan dari Workers, QA, Designer, Researcher, Marketing, dan Note Board akan langsung masuk ke sini.");
+    let custom_msg: String = raw_custom_msg.chars().take(3500).collect();
 
     let html = format!(
         "🔔 <b>[TEST · diformat.id Dashboard]</b>\n{}",
-        crate::telegram::escape_html(custom_msg)
+        crate::telegram::escape_html(&custom_msg)
     );
     let url = format!("{}/kantor", cfg.dashboard_base_url.trim_end_matches('/'));
 

@@ -310,6 +310,9 @@ pub async fn update_research_idea(
         .status
         .map(|s| s.as_str().to_string())
         .unwrap_or_else(|| old_status.clone());
+    if old_status != new_status && matches!(new_status.as_str(), "approved" | "rejected") {
+        principal.require_admin()?;
+    }
     let now = Utc::now().to_rfc3339();
     let (_, _, actor_label) = principal.actor_tuple();
 
@@ -422,6 +425,9 @@ pub async fn promote_research_idea(
         return Err(AppError::Conflict(
             "Rejected ideas cannot be promoted to carousels".to_string(),
         ));
+    }
+    if idea.status == IdeaStatus::Pending {
+        principal.require_admin()?;
     }
 
     let carousel_id = Uuid::now_v7().to_string();

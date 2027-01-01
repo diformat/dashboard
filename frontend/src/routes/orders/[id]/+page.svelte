@@ -14,7 +14,13 @@
 	} from '#lib/format.ts';
 	import { inbox } from '#lib/stores/inbox.svelte.ts';
 	import { toast } from '#lib/stores/toast.svelte.ts';
-	import type { OrderActivity, OrderDetail, OrderRevision, OrderStatus } from '#lib/types.ts';
+	import type {
+		FollowupMissingItem,
+		OrderActivity,
+		OrderDetail,
+		OrderRevision,
+		OrderStatus
+	} from '#lib/types.ts';
 	import {
 		ArrowLeft,
 		BookOpen,
@@ -51,7 +57,11 @@
 	let loading = $state(true);
 	let busyAction = $state<string | null>(null);
 	let copiedWa = $state(false);
-	let copiedMissingWa = $state(false);
+	let copiedFollowupWa = $state(false);
+	let editingFollowupWa = $state(false);
+	let customFollowupWaText = $state('');
+	let showResolvedFollowup = $state(false);
+	let followupOverrides = $state<Record<string, boolean>>({});
 	let showDeleteConfirm = $state(false);
 
 	// Executive State Transition / Rollback Modal
@@ -73,10 +83,9 @@
 	let replacingFileKind = $state<string>('photo');
 	let replaceInputEl = $state<HTMLInputElement | null>(null);
 
-	// Editable WA Draft
+	// Editable WA Draft (Quote Awal)
 	let editingWaDraft = $state(false);
 	let editWaDraftText = $state('');
-	let copiedOutlineWa = $state(false);
 
 	// Editable Source of Truth (raw_notes & guideline_text)
 	let editingSource = $state(false);
@@ -256,39 +265,103 @@
 		return raw;
 	});
 
-	const outlineMissingItemsWa = $derived.by(() => {
-		const perm = order?.pending_permissions?.find((p) => p.gate_type === 'order_outline');
-		const workerWa = perm?.payload?.missing_items_wa;
-		if (typeof workerWa === 'string' && workerWa.trim().length > 0) return workerWa;
-		if (!order || outlineConfirmationItems.length === 0) return null;
-		const numbered = outlineConfirmationItems.slice(0, 15).map((item, i) => `${i + 1}. ${item}`);
-		const tail =
-			outlineConfirmationItems.length > 15
-				? `\n...dan ${outlineConfirmationItems.length - 15} poin lainnya.`
-				: '';
-		return `Halo kak ${order.client_name}! Update order ${order.order_code} (Outline BAB) — biar dokumen nggak ada bagian kosong/tanda kuning, boleh bantu konfirmasi poin berikut ya:\n${numbered.join('\n')}${tail}\n\nBales langsung di sini aja ya kak, nanti langsung kita masukin ke dokumen!`;
+	const reportTypeLabelMap: Record<string, string> = {
+		pkl: 'PKL',
+		kkn: 'KKN',
+		lpj: 'LPJ',
+		lainnya: 'Lainnya'
+	};
+
+	const followupSummary = $derived(order?.followup_missing ?? null);
+	const followupItems = $derived(followupSummary?.items ?? []);
+
+	function isItemIncludedInFollowup(item: FollowupMissingItem): boolean {
+		return item.id in followupOverrides ? followupOverrides[item.id] : !item.resolved;
+	}
+
+	const activeFollowupItems = $derived(
+		followupItems.filter((item) => isItemIncludedInFollowup(item))
+	);
+	const autoResolvedItems = $derived(followupItems.filter((item) => item.resolved));
+	const pendingFollowupItems = $derived(followupItems.filter((item) => !item.resolved));
+	const hasManualFollowupOverrides = $derived(Object.keys(followupOverrides).length > 0);
+
+	function composeClientFollowupWa(
+		clientName: string,
+		orderCode: string,
+		reportType: string,
+		unresolvedLabels: string[],
+		sourceRevNum: number | null
+	): string {
+		const cleaned = mergeUniqueItems(unresolvedLabels, []);
+		if (cleaned.length === 0) return '';
+		const count = cleaned.length;
+		const numbered = cleaned.slice(0, 15).map((item, i) => `${i + 1}. ${item}`);
+		const tail = count > 15 ? `\n...dan ${count - 15} poin lainnya.` : '';
+		const reportLabel = reportTypeLabelMap[reportType] ?? reportType.toUpperCase();
+		const list = numbered.join('\n');
+		if (sourceRevNum !== null) {
+			return `Halo kak ${clientName}! Update revisi laporan ${reportLabel} (${orderCode}) — dari pengecekan versi sebelumnya (Rev #${sourceRevNum}), masih ada ${count} data yang belum terisi supaya dokumennya bisa langsung kita finalisasi tanpa bagian kosong:\n\n${list}${tail}\n\nBoleh langsung dibalas di chat ini atau kirim file tambahannya ya kak, biar langsung kita lengkapi!`;
+		}
+		return `Halo kak ${clientName}! Update pengerjaan laporan ${reportLabel} (${orderCode}) — biar penyusunan dokumennya lancar dan nggak ada bagian yang masih kosong, boleh bantu lengkapi ${count} data berikut ya:\n\n${list}${tail}\n\nBoleh langsung dibalas di chat ini atau kirim file tambahannya ya kak, biar langsung kita masukin ke dokumen!`;
+	}
+
+	const generatedFollowupWaText = $derived.by(() => {
+		if (!order || activeFollowupItems.length === 0) return '';
+		if (!hasManualFollowupOverrides && followupSummary?.wa_followup_text) {
+			return followupSummary.wa_followup_text;
+		}
+		const useRevContext =
+			followupSummary?.source_mode === 'revision_log' || followupSummary?.source_mode === 'mixed';
+		const revNum = useRevContext ? (followupSummary?.source_revision_number ?? null) : null;
+		return composeClientFollowupWa(
+			order.client_name,
+			order.order_code,
+			order.report_type,
+			activeFollowupItems.map((i) => i.label),
+			revNum
+		);
 	});
 
-	const qaMissingItemsWa = $derived.by(() => {
-		const perm = order?.pending_permissions?.find((p) => p.gate_type === 'order_qa');
-		const raw = perm?.payload?.missing_items_wa;
-		if (typeof raw === 'string' && raw.trim().length > 0) return raw;
-		const markers = order?.qa_report?.confirmation_markers ?? [];
-		if (!order || markers.length === 0) return null;
-		const cleaned = mergeUniqueItems(
-			markers.map((m) => {
-				let body = m.issue.trim();
-				body = body.replace(/^\[PERLU KONFIRMASI KLIEN:?\s*/i, '').replace(/\]$/, '').trim();
-				const loc = m.location.trim();
-				return loc && !body.toLowerCase().includes(loc.toLowerCase()) ? `${loc}: ${body}` : body;
-			}),
-			[]
-		);
-		if (cleaned.length === 0) return null;
-		const numbered = cleaned.slice(0, 15).map((item, i) => `${i + 1}. ${item}`);
-		const tail = cleaned.length > 15 ? `\n...dan ${cleaned.length - 15} poin lainnya.` : '';
-		return `Halo kak ${order.client_name}! Update order ${order.order_code} (Audit QA Dokumen) — biar dokumen nggak ada bagian kosong/tanda kuning, boleh bantu konfirmasi poin berikut ya:\n${numbered.join('\n')}${tail}\n\nBales langsung di sini aja ya kak, nanti langsung kita masukin ke dokumen!`;
-	});
+	const effectiveFollowupWaText = $derived(
+		editingFollowupWa ? customFollowupWaText : generatedFollowupWaText
+	);
+
+	function resetFollowupOverrides() {
+		followupOverrides = {};
+		editingFollowupWa = false;
+		customFollowupWaText = '';
+	}
+
+	function toggleFollowupItem(item: FollowupMissingItem) {
+		const currentlyIncluded = isItemIncludedInFollowup(item);
+		const nextIncluded = !currentlyIncluded;
+		const defaultIncluded = !item.resolved;
+		if (nextIncluded === defaultIncluded) {
+			const next = { ...followupOverrides };
+			delete next[item.id];
+			followupOverrides = next;
+		} else {
+			followupOverrides = {
+				...followupOverrides,
+				[item.id]: nextIncluded
+			};
+		}
+		editingFollowupWa = false;
+	}
+
+	function startEditFollowupWa() {
+		customFollowupWaText = generatedFollowupWaText;
+		editingFollowupWa = true;
+	}
+
+	function jumpToSourceOfTruth() {
+		startEditSource();
+		const el = document.getElementById('source-of-truth');
+		if (el) {
+			el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+		}
+	}
 
 	const draftMarkerRegex = /(\[PERLU KONFIRMASI KLIEN[^\]]*\])/gi;
 
@@ -466,6 +539,7 @@
 			const updated = await api.replaceOrderFile(order.id, targetFileId, file, targetKind);
 			if (seq !== loadSeq) return;
 			order = updated;
+			resetFollowupOverrides();
 			if (targetKind === 'guideline') {
 				editingSource = false;
 			}
@@ -502,6 +576,7 @@
 			const updated = await api.addOrderFiles(order.id, fd);
 			if (seq !== loadSeq) return;
 			order = updated;
+			resetFollowupOverrides();
 			toast.success(`${selected.length} ${fileKindLabel(kind).toLowerCase()} ditambahkan.`);
 			if (kind === 'photo') {
 				addPhotoSelected = [];
@@ -554,6 +629,7 @@
 			const updated = await api.deleteOrderFile(order.id, fileId);
 			if (seq !== loadSeq) return;
 			order = updated;
+			resetFollowupOverrides();
 			toast.success(`File "${filename}" dihapus`);
 			confirmDeleteFileId = null;
 			await inbox.refresh();
@@ -575,6 +651,7 @@
 			});
 			if (seq !== loadSeq) return;
 			order = updated;
+			resetFollowupOverrides();
 			editingSource = false;
 			toast.success('Source of Truth catatan mentah & panduan diperbarui!');
 			await inbox.refresh();
@@ -604,6 +681,7 @@
 			});
 			if (seq !== loadSeq) return;
 			order = updated;
+			resetFollowupOverrides();
 			showStateModal = false;
 			toast.success(`State order berubah: ${prevLabel} → ${nextLabel}`);
 			await inbox.refresh();
@@ -620,8 +698,9 @@
 	function resetTransientOrderState() {
 		busyAction = null;
 		copiedWa = false;
-		copiedMissingWa = false;
-		copiedOutlineWa = false;
+		copiedFollowupWa = false;
+		showResolvedFollowup = false;
+		resetFollowupOverrides();
 		showDeleteConfirm = false;
 		showStateModal = false;
 		stateReason = '';
@@ -668,6 +747,7 @@
 			const updated = await fn();
 			if (seq !== loadSeq) return;
 			order = updated;
+			resetFollowupOverrides();
 			if (['extract', 'quote', 'outline', 'qa'].includes(actionKey)) {
 				editingWaDraft = false;
 			}
@@ -687,26 +767,17 @@
 		if (!text) return;
 		if (await copyToClipboard(text)) {
 			copiedWa = true;
-			toast.success('Draft balasan WA disalin');
+			toast.success('Draft balasan WA awal disalin');
 			setTimeout(() => (copiedWa = false), 1600);
 		}
 	}
 
-	async function handleCopyOutlineWa() {
-		if (!outlineMissingItemsWa) return;
-		if (await copyToClipboard(outlineMissingItemsWa)) {
-			copiedOutlineWa = true;
-			toast.success('Checklist konfirmasi Outline disalin');
-			setTimeout(() => (copiedOutlineWa = false), 1600);
-		}
-	}
-
-	async function handleCopyMissingWa() {
-		if (!qaMissingItemsWa) return;
-		if (await copyToClipboard(qaMissingItemsWa)) {
-			copiedMissingWa = true;
-			toast.success('Checklist konfirmasi WA disalin');
-			setTimeout(() => (copiedMissingWa = false), 1600);
+	async function handleCopyFollowupWa() {
+		if (!effectiveFollowupWaText) return;
+		if (await copyToClipboard(effectiveFollowupWaText)) {
+			copiedFollowupWa = true;
+			toast.success('Pesan WA Follow-Up data kurang disalin!');
+			setTimeout(() => (copiedFollowupWa = false), 1600);
 		}
 	}
 
@@ -794,6 +865,9 @@
 			if (seq !== loadSeq) return;
 			toast.success(decision === 'approve' ? 'Gerbang di-Approve!' : 'Gerbang ditolak / diminta revisi');
 			await Promise.all([loadOrder(currentId), inbox.refresh()]);
+			if (seq === loadSeq) {
+				resetFollowupOverrides();
+			}
 		} catch (err) {
 			toast.error(err instanceof Error ? err.message : 'Gagal memproses keputusan');
 		} finally {
@@ -972,6 +1046,245 @@
 		<!-- Main Grid: Workers Panels + Right Sidebar -->
 		<div class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
 			<div class="lg:col-span-8 space-y-6">
+				<!-- GO-TO WA FOLLOW-UP: Revision-aware & dynamic post-deal missing data -->
+				{#if followupSummary}
+					<section
+						id="followup-wa"
+						class="paper-card p-5 sm:p-6 space-y-4 scroll-mt-6 border-2"
+						style="border-color: {activeFollowupItems.length > 0 ? 'var(--accent-soft-border)' : 'var(--border-hairline)'};"
+					>
+						<div class="flex flex-wrap items-start justify-between gap-3">
+							<div class="space-y-1">
+								<div class="flex flex-wrap items-center gap-1.5">
+									<span class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--accent-text);">
+										Go-To WA Follow-Up · Pasca-Deal
+									</span>
+									{#if (followupSummary.source_mode === 'revision_log' || followupSummary.source_mode === 'mixed') && followupSummary.source_revision_number !== null}
+										<a
+											href="#revision-log"
+											class="rounded-full bg-[#FEF08A] text-[#0F172A] px-2 py-0.5 text-[10px] font-extrabold inline-flex items-center gap-1 hover:bg-yellow-200 transition-colors"
+										>
+											<History class="h-3 w-3" />
+											Dari Log Rev #{followupSummary.source_revision_number}
+										</a>
+									{:else}
+										<span class="rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 text-[10px] font-extrabold">
+											Live Source of Truth
+										</span>
+									{/if}
+									{#if activeFollowupItems.length > 0}
+										<span class="rounded-full px-2 py-0.5 text-[10px] font-extrabold" style="background-color: var(--danger-soft); color: var(--danger);">
+											{activeFollowupItems.length} masih kurang
+										</span>
+									{:else}
+										<span class="rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 text-[10px] font-extrabold">
+											Semua Terisi
+										</span>
+									{/if}
+									{#if autoResolvedItems.length > 0}
+										<span class="rounded-full bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 px-2 py-0.5 text-[10px] font-bold">
+											{autoResolvedItems.length} otomatis terisi
+										</span>
+									{/if}
+								</div>
+								<h2 class="text-lg font-extrabold" style="color: var(--ink-primary);">
+									Follow-Up Data Kurang ke Klien
+								</h2>
+								<p class="text-xs" style="color: var(--ink-muted);">
+									Khusus klien yang sudah deal — daftar ini otomatis menarik kekurangan dari log revisi sebelumnya dan menyaring item yang sudah dilengkapi di catatan atau file terbaru.
+								</p>
+							</div>
+							<div class="flex flex-wrap items-center gap-2 shrink-0">
+								{#if hasManualFollowupOverrides}
+									<button
+										type="button"
+										onclick={resetFollowupOverrides}
+										class="btn-ghost text-xs py-1.5 px-3"
+									>
+										<RotateCcw class="h-3.5 w-3.5" />
+										Reset Pilihan
+									</button>
+								{/if}
+								<button
+									type="button"
+									onclick={jumpToSourceOfTruth}
+									class="btn-ghost text-xs py-1.5 px-3"
+								>
+									<Pencil class="h-3.5 w-3.5" />
+									Lengkapi Data
+								</button>
+							</div>
+						</div>
+
+						{#if pendingFollowupItems.length > 0}
+							<div class="space-y-1.5">
+								<p class="text-[10.5px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
+									Checklist Data Belum Lengkap ({pendingFollowupItems.length})
+								</p>
+								<div class="space-y-1.5">
+									{#each pendingFollowupItems as item (item.id)}
+										<label
+											class="rounded-xl border px-3 py-2 flex items-start gap-2.5 text-xs cursor-pointer transition-colors"
+											style="border-color: var(--border-hairline); background-color: {isItemIncludedInFollowup(item) ? 'var(--bg-elevated)' : 'var(--bg-subtle)'};"
+										>
+											<input
+												type="checkbox"
+												checked={isItemIncludedInFollowup(item)}
+												onchange={() => toggleFollowupItem(item)}
+												class="mt-0.5 rounded border-slate-400 text-[#2563EB] focus:ring-[#2563EB] shrink-0"
+											/>
+											<div class="min-w-0 flex-1 space-y-0.5">
+												<div class="flex flex-wrap items-center gap-1.5">
+													<span
+														class="font-semibold {isItemIncludedInFollowup(item) ? '' : 'line-through opacity-60'}"
+														style="color: var(--ink-primary);"
+													>
+														{item.label}
+													</span>
+													<span
+														class="rounded px-1.5 py-0.5 text-[9.5px] font-bold shrink-0 {item.source_kind.startsWith('revision_') ? 'bg-[#FEF08A] text-[#0F172A]' : ''}"
+														style={item.source_kind.startsWith('revision_')
+															? ''
+															: 'background-color: var(--bg-subtle); color: var(--ink-secondary);'}
+													>
+														{item.source_label}
+													</span>
+												</div>
+												{#if !isItemIncludedInFollowup(item)}
+													<p class="text-[10.5px] italic" style="color: var(--ink-muted);">
+														Di-skip dari pesan WA
+													</p>
+												{/if}
+											</div>
+										</label>
+									{/each}
+								</div>
+							</div>
+						{/if}
+
+						{#if autoResolvedItems.length > 0}
+							<div class="rounded-xl border overflow-hidden" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+								<button
+									type="button"
+									onclick={() => (showResolvedFollowup = !showResolvedFollowup)}
+									class="w-full px-3.5 py-2.5 flex items-center justify-between gap-2 text-xs font-bold cursor-pointer hover:opacity-85 transition-opacity"
+									style="color: var(--success);"
+								>
+									<span class="inline-flex items-center gap-1.5">
+										<CheckCircle2 class="h-3.5 w-3.5 shrink-0" />
+										Sudah Terisi Otomatis ({autoResolvedItems.length})
+									</span>
+									{#if showResolvedFollowup}
+										<ChevronUp class="h-3.5 w-3.5" />
+									{:else}
+										<ChevronDown class="h-3.5 w-3.5" />
+									{/if}
+								</button>
+								{#if showResolvedFollowup}
+									<div class="border-t p-2.5 space-y-1.5" style="border-color: var(--border-hairline); background-color: var(--bg-surface);">
+										{#each autoResolvedItems as item (item.id)}
+											<label
+												class="rounded-lg border px-3 py-2 flex items-start justify-between gap-2.5 text-xs cursor-pointer"
+												style="border-color: var(--border-hairline); background-color: var(--bg-elevated);"
+											>
+												<div class="flex items-start gap-2 min-w-0">
+													<CheckCircle2 class="h-3.5 w-3.5 shrink-0 mt-0.5 text-emerald-600 dark:text-emerald-400" />
+													<div class="space-y-0.5 min-w-0">
+														<p class="font-semibold {isItemIncludedInFollowup(item) ? '' : 'opacity-85'}" style="color: var(--ink-primary);">
+															{item.label}
+														</p>
+														{#if item.resolved_reason}
+															<p class="text-[10.5px]" style="color: var(--success);">
+																{item.resolved_reason}
+															</p>
+														{/if}
+													</div>
+												</div>
+												<div class="flex items-center gap-1.5 shrink-0 text-[10.5px] font-semibold" style="color: var(--ink-muted);">
+													<input
+														type="checkbox"
+														checked={isItemIncludedInFollowup(item)}
+														onchange={() => toggleFollowupItem(item)}
+														class="rounded border-slate-400 text-[#2563EB] focus:ring-[#2563EB]"
+													/>
+													<span>Tanyakan lagi</span>
+												</div>
+											</label>
+										{/each}
+									</div>
+								{/if}
+							</div>
+						{/if}
+
+						{#if activeFollowupItems.length > 0}
+							<div class="rounded-xl border border-[#334155] bg-[#0F172A] text-slate-100 p-4 space-y-3">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<span class="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-[#FEF08A]">
+										<MessageSquare class="h-3.5 w-3.5" />
+										Pesan WA Follow-Up (Khusus Data Kurang)
+									</span>
+									<div class="flex flex-wrap items-center gap-2">
+										{#if editingFollowupWa}
+											<button
+												type="button"
+												onclick={() => {
+													editingFollowupWa = false;
+													customFollowupWaText = '';
+												}}
+												class="rounded-lg border border-[#334155] bg-[#1E293B] px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-700 cursor-pointer inline-flex items-center gap-1"
+											>
+												<RotateCcw class="h-3 w-3 text-[#93C5FD]" />
+												Reset Otomatis
+											</button>
+										{:else}
+											<button
+												type="button"
+												onclick={startEditFollowupWa}
+												class="rounded-lg border border-[#334155] bg-[#1E293B] px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-700 cursor-pointer inline-flex items-center gap-1"
+											>
+												<Pencil class="h-3 w-3 text-[#93C5FD]" />
+												Edit
+											</button>
+										{/if}
+										<button
+											type="button"
+											onclick={handleCopyFollowupWa}
+											class="rounded-lg border border-[#334155] bg-[#1E293B] px-2.5 py-1 text-xs font-semibold text-white hover:bg-slate-700 cursor-pointer inline-flex items-center gap-1"
+										>
+											<Copy class="h-3 w-3 text-[#FEF08A]" />
+											{copiedFollowupWa ? 'Tersalin!' : 'Salin Pesan'}
+										</button>
+										<a
+											href={toWaLink(order.client_wa, effectiveFollowupWaText)}
+											target="_blank"
+											rel="noopener noreferrer"
+											class="btn-cobalt text-xs py-1 px-2.5"
+										>
+											Buka WhatsApp
+											<ExternalLink class="h-3 w-3" />
+										</a>
+									</div>
+								</div>
+
+								{#if editingFollowupWa}
+									<textarea
+										rows="8"
+										class="w-full rounded-lg border border-[#334155] bg-[#1E293B] p-3 text-xs leading-relaxed text-slate-100 focus:outline-none focus:border-[#60A5FA]"
+										bind:value={customFollowupWaText}
+									></textarea>
+								{:else}
+									<pre class="whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-200">{effectiveFollowupWaText}</pre>
+								{/if}
+							</div>
+						{:else}
+							<div class="rounded-xl border border-emerald-500/35 bg-emerald-500/10 px-4 py-3 flex items-center gap-2.5 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+								<CheckCircle2 class="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+								<span>Semua data kurang sudah terisi — tidak ada poin tersisa untuk di-follow up ke klien.</span>
+							</div>
+						{/if}
+					</section>
+				{/if}
+
 				<!-- PANEL 1: Workers — Estimator & Panduan -->
 				<section class="paper-card p-5 sm:p-6 space-y-4">
 					<div class="flex flex-wrap items-center justify-between gap-3">
@@ -1101,7 +1414,7 @@
 							<div class="flex flex-wrap items-center justify-between gap-2">
 								<span class="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-[0.08em] text-[#93C5FD]">
 									<MessageSquare class="h-3.5 w-3.5" />
-									Draft Balasan WA Siap Kirim
+									Draft Balasan WA Awal (Quote &amp; Penawaran)
 								</span>
 								<div class="flex flex-wrap items-center gap-2">
 									{#if !editingWaDraft}
@@ -1272,30 +1585,18 @@
 						</div>
 					{/if}
 
-					{#if outlineMissingItemsWa}
-						<div class="rounded-xl border border-[#334155] bg-[#0F172A] text-slate-100 p-4 space-y-2.5">
-							<div class="flex flex-wrap items-center justify-between gap-2">
-								<p class="text-[11px] font-bold uppercase tracking-[0.06em] text-[#FEF08A]">
-									Checklist Konfirmasi Outline ({outlineConfirmationItems.length} poin kuning)
-								</p>
-								<div class="flex items-center gap-2">
-									<button type="button" onclick={handleCopyOutlineWa} class="btn-ghost text-[11px] py-1 px-2.5 bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700">
-										<Copy class="h-3 w-3" />
-										{copiedOutlineWa ? 'Tersalin!' : 'Salin Checklist WA'}
-									</button>
-									<a
-										href={toWaLink(order.client_wa, outlineMissingItemsWa)}
-										target="_blank"
-										rel="noopener noreferrer"
-										class="btn-cobalt text-[11px] py-1 px-2.5"
-									>
-										<MessageSquare class="h-3 w-3" />
-										Kirim WA
-									</a>
-								</div>
-							</div>
-							<pre class="whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-200">{outlineMissingItemsWa}</pre>
-						</div>
+					{#if outlineConfirmationItems.length > 0}
+						<a
+							href="#followup-wa"
+							class="rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold hover:border-[#2563EB] transition-colors bg-[#FEF08A]/20 border-[#FDE047] dark:bg-[#FEF08A]/10 dark:border-[#FEF08A]/30"
+							style="color: var(--ink-primary);"
+						>
+							<span class="inline-flex items-center gap-1.5">
+								<AlertTriangle class="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+								{outlineConfirmationItems.length} poin konfirmasi Outline digabungkan dinamis ke Go-To WA Follow-Up di atas
+							</span>
+							<span class="font-bold shrink-0" style="color: var(--accent-text);">Lihat di atas ↑</span>
+						</a>
 					{/if}
 
 					{#if order.generated_docx_filename}
@@ -1511,30 +1812,18 @@
 							</div>
 						{/if}
 
-						{#if qaMissingItemsWa}
-							<div class="rounded-xl border border-[#334155] bg-[#0F172A] text-slate-100 p-4 space-y-2.5">
-								<div class="flex flex-wrap items-center justify-between gap-2">
-									<p class="text-[11px] font-bold uppercase tracking-[0.06em] text-[#FEF08A]">
-										Checklist Konfirmasi Klien (WA)
-									</p>
-									<div class="flex items-center gap-2">
-										<button type="button" onclick={handleCopyMissingWa} class="btn-ghost text-[11px] py-1 px-2.5 bg-slate-800 border-slate-700 text-slate-100 hover:bg-slate-700">
-											<Copy class="h-3 w-3" />
-											{copiedMissingWa ? 'Tersalin!' : 'Copy Checklist WA'}
-										</button>
-										<a
-											href={toWaLink(order.client_wa, qaMissingItemsWa)}
-											target="_blank"
-											rel="noopener noreferrer"
-											class="btn-cobalt text-[11px] py-1 px-2.5"
-										>
-											<MessageSquare class="h-3 w-3" />
-											Kirim WA
-										</a>
-									</div>
-								</div>
-								<pre class="whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-200">{qaMissingItemsWa}</pre>
-							</div>
+						{#if order.qa_report.confirmation_markers.length > 0}
+							<a
+								href="#followup-wa"
+								class="rounded-xl border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold hover:border-[#2563EB] transition-colors bg-[#FEF08A]/20 border-[#FDE047] dark:bg-[#FEF08A]/10 dark:border-[#FEF08A]/30"
+								style="color: var(--ink-primary);"
+							>
+								<span class="inline-flex items-center gap-1.5">
+									<AlertTriangle class="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+									{order.qa_report.confirmation_markers.length} marker konfirmasi QA digabungkan dinamis ke Go-To WA Follow-Up di atas
+								</span>
+								<span class="font-bold shrink-0" style="color: var(--accent-text);">Lihat di atas ↑</span>
+							</a>
 						{/if}
 					{:else}
 						<p class="text-xs" style="color: var(--ink-muted);">
@@ -2127,7 +2416,7 @@
 				</div>
 
 				<!-- 2. Catatan Mentah & Panduan · Editable Source of Truth -->
-				<div class="paper-card p-5 space-y-3">
+				<div id="source-of-truth" class="paper-card p-5 space-y-3 scroll-mt-6">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<div class="flex flex-wrap items-center gap-1.5">
 							<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">

@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -6,9 +8,11 @@ use crate::{
     config::Config,
     llm,
     models::{
-        AnonymizationReport, DraftChapter, DraftSubsection, ExtractedGuideline, IdeaType, MarginCm,
-        OutlineChapter, OutlineSubsection, PackageType, QaChapterCheck, QaChecklistItem, QaIssue,
-        QaReport, QuoteBreakdownItem, QuoteEstimate, ReportType,
+        AnonymizationReport, DraftChapter, DraftSubsection, ExtractedGuideline,
+        FollowupMissingItemDto, FollowupMissingSummaryDto, IdeaType, MarginCm, OrderDto,
+        OrderRevisionDto, OrderStatus, OutlineChapter, OutlineSubsection, PackageType,
+        QaChapterCheck, QaChecklistItem, QaIssue, QaReport, QuoteBreakdownItem, QuoteEstimate,
+        ReportType,
     },
 };
 
@@ -681,6 +685,1020 @@ pub fn collect_qa_confirmation_items(qa: &QaReport) -> Vec<String> {
         raw_items.push(formatted);
     }
     merge_missing_items(&raw_items, &[])
+}
+
+fn find_ascii_ci(haystack: &str, needle_upper: &str) -> Option<usize> {
+    let hb = haystack.as_bytes();
+    let nb = needle_upper.as_bytes();
+    if nb.is_empty() || nb.len() > hb.len() {
+        return None;
+    }
+    hb.windows(nb.len()).position(|win| {
+        win.iter()
+            .zip(nb.iter())
+            .all(|(h, n)| h.to_ascii_uppercase() == *n)
+    })
+}
+
+pub fn collect_draft_confirmation_items(draft_sections: &[DraftChapter]) -> Vec<String> {
+    let mut raw_items = Vec::new();
+    let marker = "[PERLU KONFIRMASI KLIEN";
+
+    for ch in draft_sections {
+        for sub in &ch.subsections {
+            let loc = if sub.title.trim().is_empty() {
+                ch.title.trim().to_string()
+            } else if ch.title.trim().is_empty() {
+                sub.title.trim().to_string()
+            } else {
+                format!("{} → {}", ch.title.trim(), sub.title.trim())
+            };
+
+            for p in &sub.paragraphs {
+                let mut rest = p.as_str();
+                while let Some(idx) = find_ascii_ci(rest, marker) {
+                    let after = &rest[idx..];
+                    let end = after.find(']').map(|i| i + 1).unwrap_or(after.len());
+                    let inner = after[marker.len()..end]
+                        .trim_end_matches(']')
+                        .trim_start_matches(':')
+                        .trim();
+                    if !inner.is_empty() {
+                        let formatted = if !loc.is_empty()
+                            && !inner.to_lowercase().contains(&loc.to_lowercase())
+                        {
+                            format!("{loc}: {inner}")
+                        } else {
+                            inner.to_string()
+                        };
+                        raw_items.push(formatted);
+                    }
+                    rest = &after[end..];
+                }
+            }
+        }
+    }
+
+    merge_missing_items(&raw_items, &[])
+}
+
+fn collect_qa_all_missing_items(qa: &QaReport) -> Vec<String> {
+    let mut raw_items = collect_qa_confirmation_items(qa);
+    for ch in &qa.chapter_completeness {
+        if !ch.present {
+            let req = ch.required_chapter.trim();
+            if !req.is_empty() {
+                raw_items.push(format!("Bab wajib belum ada: {req}"));
+            }
+        }
+    }
+    merge_missing_items(&raw_items, &[])
+}
+
+pub fn compose_post_deal_followup_wa(
+    client_name: &str,
+    order_code: &str,
+    report_type: ReportType,
+    unresolved_items: &[String],
+    source_revision_number: Option<i64>,
+) -> Option<String> {
+    let cleaned = merge_missing_items(unresolved_items, &[]);
+    if cleaned.is_empty() {
+        return None;
+    }
+    let count = cleaned.len();
+    let numbered: Vec<String> = cleaned
+        .iter()
+        .take(15)
+        .enumerate()
+        .map(|(i, item)| format!("{}. {item}", i + 1))
+        .collect();
+    let tail = if count > 15 {
+        format!("\n...dan {} poin lainnya.", count - 15)
+    } else {
+        String::new()
+    };
+    let report_label = report_type.label();
+    let list = numbered.join("\n");
+
+    if let Some(rev_num) = source_revision_number {
+        Some(format!(
+            "Halo kak {client_name}! Update revisi laporan {report_label} ({order_code}) — dari pengecekan versi sebelumnya (Rev #{rev_num}), masih ada {count} data yang belum terisi supaya dokumennya bisa langsung kita finalisasi tanpa bagian kosong:\n\n{list}{tail}\n\nBoleh langsung dibalas di chat ini atau kirim file tambahannya ya kak, biar langsung kita lengkapi!"
+        ))
+    } else {
+        Some(format!(
+            "Halo kak {client_name}! Update pengerjaan laporan {report_label} ({order_code}) — biar penyusunan dokumennya lancar dan nggak ada bagian yang masih kosong, boleh bantu lengkapi {count} data berikut ya:\n\n{list}{tail}\n\nBoleh langsung dibalas di chat ini atau kirim file tambahannya ya kak, biar langsung kita masukin ke dokumen!"
+        ))
+    }
+}
+
+fn stable_missing_item_id(label: &str) -> String {
+    let norm = normalize_item_key(label);
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for byte in norm.as_bytes() {
+        hash ^= *byte as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    format!("mi-{hash:016x}")
+}
+
+fn normalize_ws_lower(s: &str) -> String {
+    s.to_lowercase()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn split_text_chunks(text: &str) -> Vec<String> {
+    let mut chunks = Vec::new();
+    for line in text.lines() {
+        let trimmed_line = line.trim();
+        if trimmed_line.is_empty() {
+            continue;
+        }
+        for part in trimmed_line.split(". ") {
+            for sub in part.split("; ") {
+                let cleaned = sub.trim().trim_end_matches('.');
+                if !cleaned.is_empty() {
+                    chunks.push(cleaned.to_string());
+                }
+            }
+        }
+    }
+    chunks
+}
+
+fn compute_added_text_delta(current: &str, snapshot: &str) -> String {
+    let snap_chunks: Vec<String> = split_text_chunks(snapshot)
+        .into_iter()
+        .map(|c| normalize_ws_lower(&c))
+        .filter(|c| !c.is_empty())
+        .collect();
+    let snap_set: HashSet<&str> = snap_chunks.iter().map(|s| s.as_str()).collect();
+    let snap_long: Vec<&str> = snap_chunks
+        .iter()
+        .map(|s| s.as_str())
+        .filter(|s| s.len() >= 12)
+        .collect();
+
+    let mut added = Vec::new();
+    for chunk in split_text_chunks(current) {
+        let norm = normalize_ws_lower(&chunk);
+        if norm.is_empty() || snap_set.contains(norm.as_str()) {
+            continue;
+        }
+        let contained_in_snap = snap_long.iter().any(|s| s.contains(&norm));
+        if !contained_in_snap {
+            added.push(chunk);
+        }
+    }
+    added.join("\n")
+}
+
+fn contains_date_value(s: &str) -> bool {
+    let has_digit = s.chars().any(|c| c.is_ascii_digit());
+    if !has_digit {
+        return false;
+    }
+
+    let months = [
+        "januari",
+        "februari",
+        "maret",
+        "april",
+        "mei",
+        "juni",
+        "juli",
+        "agustus",
+        "september",
+        "oktober",
+        "november",
+        "desember",
+        "jan ",
+        "feb ",
+        "mar ",
+        "apr ",
+        "agu ",
+        "sep ",
+        "okt ",
+        "nov ",
+        "des ",
+    ];
+    if months.iter().any(|m| s.contains(m)) {
+        return true;
+    }
+
+    if s.contains("tanggal") {
+        return true;
+    }
+
+    // Match simple numeric date separators: d/m/y or d-m-y
+    let bytes = s.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let mut j = i;
+            while j < bytes.len() && bytes[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j < bytes.len() && (bytes[j] == b'/' || bytes[j] == b'-') {
+                let sep = bytes[j];
+                let k_start = j + 1;
+                let mut k = k_start;
+                while k < bytes.len() && bytes[k].is_ascii_digit() {
+                    k += 1;
+                }
+                if k > k_start && k < bytes.len() && bytes[k] == sep {
+                    let m_start = k + 1;
+                    let mut m = m_start;
+                    while m < bytes.len() && bytes[m].is_ascii_digit() {
+                        m += 1;
+                    }
+                    if m > m_start {
+                        return true;
+                    }
+                }
+            }
+            i = j;
+        } else {
+            i += 1;
+        }
+    }
+
+    false
+}
+
+fn evaluate_missing_item_resolution(
+    label: &str,
+    order: &OrderDto,
+    origin_rev: Option<&OrderRevisionDto>,
+    added_delta: &str,
+) -> Option<String> {
+    let photo_count = order
+        .files
+        .iter()
+        .filter(|f| f.file_kind == "photo")
+        .count();
+    let raw_docx_count = order
+        .files
+        .iter()
+        .filter(|f| f.file_kind == "raw_docx")
+        .count();
+    let guideline_file_count = order
+        .files
+        .iter()
+        .filter(|f| f.file_kind == "guideline")
+        .count();
+
+    let combined_notes =
+        format!("{}\n{}", order.raw_notes, order.raw_docx_extracted_text).to_lowercase();
+    let delta_lower = added_delta.to_lowercase();
+    let label_lower = label.to_lowercase();
+    let core_lower = core_item_text(label).to_lowercase();
+
+    let (prev_photos, prev_raw_docx, prev_guideline) = match origin_rev {
+        Some(rev) => (
+            rev.client_files
+                .iter()
+                .filter(|f| f.file_kind == "photo")
+                .count(),
+            rev.client_files
+                .iter()
+                .filter(|f| f.file_kind == "raw_docx")
+                .count(),
+            rev.client_files
+                .iter()
+                .filter(|f| f.file_kind == "guideline")
+                .count(),
+        ),
+        None => (0, 0, 0),
+    };
+
+    // 1. Missing required chapter
+    if let Some(req_raw) = label_lower.strip_prefix("bab wajib belum ada:") {
+        let req_norm = req_raw.trim();
+        let req_prefix = req_norm
+            .split_whitespace()
+            .take(2)
+            .collect::<Vec<_>>()
+            .join(" ");
+        if let Some(ref draft_sections) = order.draft_sections {
+            let present = draft_sections.iter().any(|s| {
+                let s_norm = s.title.to_lowercase();
+                s_norm.contains(req_norm)
+                    || (!req_prefix.is_empty() && s_norm.contains(&req_prefix))
+            });
+            if present {
+                return Some("BAB sudah tersedia di draft terbaru".to_string());
+            }
+        }
+        return None;
+    }
+
+    // 2. Caption / keterangan foto
+    if has_any_keyword(
+        &core_lower,
+        &[
+            "caption",
+            "keterangan foto",
+            "keterangan tanggal dan aktivitas tiap foto",
+        ],
+    ) || (core_lower.contains("foto")
+        && has_any_keyword(&core_lower, &["keterangan", "deskripsi", "caption"]))
+    {
+        let resolved_in_notes = has_any_keyword(
+            &combined_notes,
+            &[
+                "caption",
+                "keterangan foto",
+                "gambar 1",
+                "gambar 2",
+                "foto 1",
+                "foto 2",
+                "lampiran 1",
+            ],
+        );
+        let resolved_in_delta = origin_rev.is_some()
+            && delta_lower.len() >= 15
+            && has_any_keyword(&delta_lower, &["foto", "gambar", "caption", "dokumentasi"]);
+        if resolved_in_notes || resolved_in_delta {
+            return Some("Keterangan/caption foto sudah tercatat di catatan".to_string());
+        }
+        return None;
+    }
+
+    // 3. Foto kegiatan / dokumentasi
+    if (core_lower.contains("foto") || core_lower.contains("dokumentasi kegiatan"))
+        && !has_any_keyword(
+            &core_lower,
+            &[
+                "caption",
+                "keterangan",
+                "daftar gambar",
+                "daftar tabel",
+                "nomor tabel",
+            ],
+        )
+    {
+        let satisfied = match origin_rev {
+            Some(_) if prev_photos > 0 => photo_count > prev_photos,
+            _ => photo_count > 0,
+        };
+        if satisfied {
+            return Some(format!("Foto kegiatan sudah diunggah ({photo_count} file)"));
+        }
+        return None;
+    }
+
+    // 4. File .docx mentah
+    if has_any_keyword(
+        &core_lower,
+        &[".docx", "docx mentah", "naskah mentah", "file word mentah"],
+    ) {
+        let satisfied = match origin_rev {
+            Some(_) if prev_raw_docx > 0 => raw_docx_count > prev_raw_docx,
+            _ => raw_docx_count > 0,
+        };
+        if satisfied {
+            return Some("File dokumen mentah (.docx/teks) sudah diunggah".to_string());
+        }
+        return None;
+    }
+
+    // 5. Buku panduan / pedoman format
+    if has_any_keyword(&core_lower, &["panduan", "pedoman"]) && !core_lower.contains("bab wajib") {
+        let satisfied = match origin_rev {
+            Some(rev) => {
+                guideline_file_count > prev_guideline
+                    || (order.guideline_text.trim().len() >= 15
+                        && order.guideline_text.trim() != rev.guideline_text_snapshot.trim())
+            }
+            None => guideline_file_count > 0 || order.guideline_text.trim().len() >= 15,
+        };
+        if satisfied {
+            return Some("File/teks buku panduan format sudah tersedia".to_string());
+        }
+        return None;
+    }
+
+    // 6. Catatan mentah / logbook kosong atau singkat
+    if has_any_keyword(&core_lower, &["catatan mentah", "logbook"])
+        && has_any_keyword(&core_lower, &["kosong", "singkat", "belum"])
+    {
+        let long_enough =
+            order.raw_notes.trim().len() >= 40 || order.raw_docx_extracted_text.trim().len() >= 40;
+        let satisfied = match origin_rev {
+            Some(rev) => {
+                let prev_long = rev.raw_notes_snapshot.trim().len() >= 40
+                    || rev.raw_docx_extracted_text_snapshot.trim().len() >= 40;
+                if prev_long {
+                    long_enough && delta_lower.len() >= 30
+                } else {
+                    long_enough
+                }
+            }
+            None => long_enough,
+        };
+        if satisfied {
+            return Some("Catatan mentah/logbook kegiatan sudah diisi".to_string());
+        }
+        return None;
+    }
+
+    // 7. Pembimbing & NIP / NIDN / NUPTK
+    if (has_any_keyword(&core_lower, &["nip", "nidn", "nuptk", "pengesahan"])
+        && has_any_keyword(
+            &core_lower,
+            &[
+                "pembimbing",
+                "dosen",
+                "penguji",
+                "penandatangan",
+                "nip",
+                "nidn",
+                "nuptk",
+            ],
+        ))
+        || (core_lower.contains("pembimbing")
+            && !core_lower.contains("ucapan terima kasih")
+            && !core_lower.contains("terima kasih"))
+    {
+        let has_supervisor = has_any_keyword(
+            &combined_notes,
+            &[
+                "pembimbing",
+                "dosen",
+                "penguji",
+                "kepala",
+                "kaprodi",
+                "dekan",
+                "guru",
+                "mentor",
+            ],
+        );
+        let has_id = has_any_keyword(&combined_notes, &["nip", "nuptk", "nidn"]);
+        let asks_id = has_any_keyword(&core_lower, &["nip", "nidn", "nuptk"]);
+        let satisfied = if asks_id {
+            has_supervisor && has_id
+        } else {
+            has_supervisor
+        };
+        if satisfied {
+            return Some("Data pembimbing & NIP/NIDN/NUPTK sudah terisi di catatan".to_string());
+        }
+        return None;
+    }
+
+    // 8. Profil / alamat / struktur / visi misi instansi
+    let asks_alamat = core_lower.contains("alamat");
+    let asks_struktur = core_lower.contains("struktur");
+    let asks_visi = core_lower.contains("visi") || core_lower.contains("misi");
+    let asks_profil = core_lower.contains("profil") || core_lower.contains("instansi");
+    let aspect_count = [asks_alamat, asks_struktur, asks_visi, asks_profil]
+        .iter()
+        .filter(|&&b| b)
+        .count();
+    if aspect_count > 0 {
+        let satisfied = if aspect_count > 1 {
+            has_any_keyword(
+                &combined_notes,
+                &["alamat", "jl.", "jalan ", "struktur", "visi", "profil"],
+            )
+        } else if asks_alamat {
+            has_any_keyword(
+                &combined_notes,
+                &["alamat", "jl.", "jalan ", "kec.", "kab.", "rt ", "rw "],
+            )
+        } else if asks_struktur {
+            has_any_keyword(
+                &combined_notes,
+                &[
+                    "struktur",
+                    "bagan",
+                    "organisasi",
+                    "direktur",
+                    "manajer",
+                    "divisi",
+                ],
+            )
+        } else if asks_visi {
+            has_any_keyword(&combined_notes, &["visi", "misi"])
+        } else {
+            has_any_keyword(
+                &combined_notes,
+                &["profil", "sejarah", "berdiri", "bergerak di bidang"],
+            )
+        };
+        if satisfied {
+            return Some("Profil/alamat/struktur instansi sudah terisi di catatan".to_string());
+        }
+        return None;
+    }
+
+    // 9. Anggaran / nota / biaya (LPJ)
+    if has_any_keyword(
+        &core_lower,
+        &[
+            "anggaran",
+            "nota",
+            "realisasi",
+            "pemasukan",
+            "pengeluaran",
+            "biaya",
+        ],
+    ) {
+        if has_any_keyword(
+            &combined_notes,
+            &[
+                "anggaran",
+                "rp ",
+                "rp.",
+                "biaya",
+                "pengeluaran",
+                "pemasukan",
+                "nota",
+                "kwitansi",
+            ],
+        ) {
+            return Some("Rincian anggaran/biaya sudah terisi di catatan".to_string());
+        }
+        return None;
+    }
+
+    // 10. NIM / NIS / NISN
+    if has_any_keyword(&core_lower, &["nim", "nis", "nisn"]) {
+        let target = if origin_rev.is_some() {
+            delta_lower.as_str()
+        } else {
+            combined_notes.as_str()
+        };
+        if has_any_keyword(target, &["nim", "nis", "nisn"])
+            && target.chars().any(|c| c.is_ascii_digit())
+        {
+            return Some("Identitas NIM/NIS sudah terisi di catatan".to_string());
+        }
+        return None;
+    }
+
+    // 11. Tanggal / jadwal / periode / pengesahan tanggal
+    if has_any_keyword(
+        &core_lower,
+        &["tanggal", "periode", "jadwal", "waktu pelaksanaan"],
+    ) && !core_lower.contains("foto")
+    {
+        let target = if origin_rev.is_some() {
+            delta_lower.as_str()
+        } else {
+            combined_notes.as_str()
+        };
+        if contains_date_value(target) {
+            return Some("Informasi tanggal/periode sudah diisi di catatan".to_string());
+        }
+        return None;
+    }
+
+    // 12. General Revision-Delta Keyword / Key-Value match for custom QA/Draft items
+    if let Some(rev) = origin_rev {
+        if !delta_lower.is_empty() {
+            let stopwords = [
+                "yang",
+                "untuk",
+                "dari",
+                "pada",
+                "dengan",
+                "belum",
+                "masih",
+                "kosong",
+                "data",
+                "klien",
+                "perlu",
+                "konfirmasi",
+                "lengkapi",
+                "bagian",
+                "kegiatan",
+                "laporan",
+                "dokumen",
+                "sesuai",
+                "panduan",
+                "berikut",
+                "tiap",
+                "atau",
+                "serta",
+                "bisa",
+                "akan",
+                "oleh",
+                "dalam",
+                "tidak",
+                "ada",
+                "sudah",
+                "udah",
+                "secara",
+                "daftar",
+                "file",
+                "bab",
+                "subbab",
+                "penanda",
+                "kuning",
+                "mohon",
+                "tolong",
+                "bantu",
+                "terkait",
+                "final",
+                "halaman",
+                "nama",
+                "lengkap",
+            ];
+            let mut tokens: Vec<&str> = Vec::new();
+            for tok in core_lower.split(|c: char| !c.is_alphanumeric()) {
+                if tok.len() >= 4 && !stopwords.contains(&tok) && !tokens.contains(&tok) {
+                    tokens.push(tok);
+                }
+            }
+            if !tokens.is_empty() {
+                let matched = tokens.iter().filter(|t| delta_lower.contains(**t)).count();
+                let has_kv_match = delta_lower.lines().any(|line| {
+                    let sep_pos = line.find(':').or_else(|| line.find('='));
+                    if let Some(pos) = sep_pos {
+                        let lhs = &line[..pos];
+                        let rhs = line[pos + 1..].trim();
+                        rhs.len() >= 2 && tokens.iter().any(|t| lhs.contains(*t))
+                    } else {
+                        false
+                    }
+                });
+                let single_match = tokens.len() == 1
+                    && matched == 1
+                    && delta_lower
+                        .lines()
+                        .any(|l| l.contains(tokens[0]) && l.trim().len() >= tokens[0].len() + 6);
+                let multi_match = tokens.len() >= 2 && matched >= 2 && matched * 2 >= tokens.len();
+
+                if single_match || multi_match || has_kv_match {
+                    return Some(format!(
+                        "Terdeteksi di data terbaru sejak Rev #{}",
+                        rev.revision_number
+                    ));
+                }
+            }
+        }
+    }
+
+    None
+}
+
+struct MissingCandidate<'a> {
+    label: String,
+    source_kind: &'static str,
+    source_label: String,
+    origin_rev: Option<&'a OrderRevisionDto>,
+}
+
+fn push_unique_candidate<'a>(
+    candidates: &mut Vec<MissingCandidate<'a>>,
+    keys: &mut Vec<String>,
+    label: String,
+    source_kind: &'static str,
+    source_label: String,
+    origin_rev: Option<&'a OrderRevisionDto>,
+) {
+    let trimmed = label.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let key = normalize_item_key(trimmed);
+    let core_key = normalize_item_key(core_item_text(trimmed));
+    if key.is_empty() {
+        return;
+    }
+    let dup = keys.iter().any(|existing| {
+        existing == &key
+            || (core_key.len() >= 12 && existing.contains(&core_key))
+            || (existing.len() >= 12 && key.contains(existing.as_str()))
+    });
+    if !dup {
+        keys.push(key);
+        candidates.push(MissingCandidate {
+            label: trimmed.to_string(),
+            source_kind,
+            source_label,
+            origin_rev,
+        });
+    }
+}
+
+fn rev_snapshot_differs(order: &OrderDto, rev: &OrderRevisionDto) -> bool {
+    let live_client_files = order
+        .files
+        .iter()
+        .filter(|f| f.file_kind != "qa_preview")
+        .count();
+    order.raw_notes != rev.raw_notes_snapshot
+        || order.guideline_text != rev.guideline_text_snapshot
+        || order.raw_docx_extracted_text != rev.raw_docx_extracted_text_snapshot
+        || live_client_files != rev.client_files.len()
+}
+
+pub fn compute_order_followup_missing(
+    order: &OrderDto,
+    revisions: &[OrderRevisionDto],
+) -> FollowupMissingSummaryDto {
+    let latest_qa_rev = revisions.iter().find(|r| r.qa_report.is_some());
+    let latest_draft_rev = revisions
+        .iter()
+        .find(|r| r.draft_sections.as_ref().is_some_and(|d| !d.is_empty()));
+    let has_revision_event = revisions.iter().any(|r| {
+        matches!(
+            r.trigger_event.as_str(),
+            "status_reverted" | "docx_replaced" | "source_updated"
+        )
+    }) || revisions.len() > 1;
+
+    let mut candidates: Vec<MissingCandidate<'_>> = Vec::new();
+    let mut keys: Vec<String> = Vec::new();
+    let mut checked_revision_number: Option<i64> = None;
+
+    if let Some(ref live_qa) = order.qa_report {
+        let baseline_rev = latest_qa_rev;
+        let is_revised = baseline_rev.is_some_and(|rev| {
+            order.status.stage_index() < OrderStatus::QaReview.stage_index()
+                || has_revision_event
+                || rev_snapshot_differs(order, rev)
+        });
+        let (qa_kind, qa_label, qa_origin) = if is_revised {
+            if let Some(rev) = baseline_rev {
+                checked_revision_number = Some(rev.revision_number);
+                (
+                    "revision_qa",
+                    format!("Log Rev #{} · QA", rev.revision_number),
+                    Some(rev),
+                )
+            } else {
+                ("qa", "Audit QA".to_string(), None)
+            }
+        } else if let Some(rev) = baseline_rev {
+            (
+                "qa",
+                format!("Audit QA · Rev #{}", rev.revision_number),
+                Some(rev),
+            )
+        } else {
+            ("qa", "Audit QA".to_string(), None)
+        };
+        for item in collect_qa_all_missing_items(live_qa) {
+            push_unique_candidate(
+                &mut candidates,
+                &mut keys,
+                item,
+                qa_kind,
+                qa_label.clone(),
+                qa_origin,
+            );
+        }
+        if let Some(ref draft) = order.draft_sections {
+            let (d_kind, d_label) = match (is_revised, baseline_rev) {
+                (true, Some(rev)) => (
+                    "revision_draft",
+                    format!("Log Rev #{} · Draft", rev.revision_number),
+                ),
+                _ => ("draft", "Draft Terbaru".to_string()),
+            };
+            for item in collect_draft_confirmation_items(draft) {
+                push_unique_candidate(
+                    &mut candidates,
+                    &mut keys,
+                    item,
+                    d_kind,
+                    d_label.clone(),
+                    baseline_rev,
+                );
+            }
+        }
+    } else if let Some(rev) = latest_qa_rev {
+        checked_revision_number = Some(rev.revision_number);
+        if let Some(ref qa) = rev.qa_report {
+            for item in collect_qa_all_missing_items(qa) {
+                push_unique_candidate(
+                    &mut candidates,
+                    &mut keys,
+                    item,
+                    "revision_qa",
+                    format!("Log Rev #{} · QA", rev.revision_number),
+                    Some(rev),
+                );
+            }
+        }
+        if let Some(ref rev_draft) = rev.draft_sections {
+            for item in collect_draft_confirmation_items(rev_draft) {
+                push_unique_candidate(
+                    &mut candidates,
+                    &mut keys,
+                    item,
+                    "revision_draft",
+                    format!("Log Rev #{} · Draft", rev.revision_number),
+                    Some(rev),
+                );
+            }
+        }
+        if let Some(ref live_draft) = order.draft_sections {
+            for item in collect_draft_confirmation_items(live_draft) {
+                push_unique_candidate(
+                    &mut candidates,
+                    &mut keys,
+                    item,
+                    "draft",
+                    "Draft Terbaru".to_string(),
+                    None,
+                );
+            }
+        }
+    } else if let Some(rev) = latest_draft_rev {
+        checked_revision_number = Some(rev.revision_number);
+        if let Some(ref rev_draft) = rev.draft_sections {
+            for item in collect_draft_confirmation_items(rev_draft) {
+                push_unique_candidate(
+                    &mut candidates,
+                    &mut keys,
+                    item,
+                    "revision_draft",
+                    format!("Log Rev #{} · Draft", rev.revision_number),
+                    Some(rev),
+                );
+            }
+        }
+        if let Some(ref live_draft) = order.draft_sections {
+            for item in collect_draft_confirmation_items(live_draft) {
+                push_unique_candidate(
+                    &mut candidates,
+                    &mut keys,
+                    item,
+                    "draft",
+                    "Draft Terbaru".to_string(),
+                    None,
+                );
+            }
+        }
+    } else {
+        if let Some(ref draft) = order.draft_sections {
+            for item in collect_draft_confirmation_items(draft) {
+                push_unique_candidate(
+                    &mut candidates,
+                    &mut keys,
+                    item,
+                    "draft",
+                    "Draft".to_string(),
+                    None,
+                );
+            }
+        }
+        if let Some(ref outline) = order.outline {
+            for item in collect_outline_confirmation_items(outline) {
+                push_unique_candidate(
+                    &mut candidates,
+                    &mut keys,
+                    item,
+                    "outline",
+                    "Outline".to_string(),
+                    None,
+                );
+            }
+        }
+        if let Some(ref guideline) = order.extracted_guideline {
+            for item in &guideline.missing_materials {
+                push_unique_candidate(
+                    &mut candidates,
+                    &mut keys,
+                    item.clone(),
+                    "guideline",
+                    "Panduan & Bahan".to_string(),
+                    None,
+                );
+            }
+        } else {
+            let photo_filenames: Vec<String> = order
+                .files
+                .iter()
+                .filter(|f| f.file_kind == "photo")
+                .map(|f| f.filename.clone())
+                .collect();
+            let live_g = extract_guideline_deterministic(&OrderAgentInput {
+                order_code: &order.order_code,
+                client_name: &order.client_name,
+                client_wa: &order.client_wa,
+                report_type: order.report_type,
+                package_type: order.package_type,
+                deadline_at: &order.deadline_at,
+                raw_notes: &order.raw_notes,
+                guideline_text: &order.guideline_text,
+                raw_docx_extracted_text: &order.raw_docx_extracted_text,
+                photo_filenames: &photo_filenames,
+                has_raw_docx: order.files.iter().any(|f| f.file_kind == "raw_docx"),
+                has_guideline_file: order.files.iter().any(|f| f.file_kind == "guideline"),
+            });
+            for item in live_g.missing_materials {
+                push_unique_candidate(
+                    &mut candidates,
+                    &mut keys,
+                    item,
+                    "live_check",
+                    "Cek Bahan Awal".to_string(),
+                    None,
+                );
+            }
+        }
+    }
+
+    let mut unresolved_items = Vec::new();
+    let mut resolved_items = Vec::new();
+    let mut has_rev_source = false;
+    let mut has_cur_source = false;
+    let mut max_origin_rev: Option<i64> = checked_revision_number;
+
+    for cand in candidates {
+        if cand.source_kind.starts_with("revision_") {
+            has_rev_source = true;
+        } else {
+            has_cur_source = true;
+        }
+        let origin_revision = cand.origin_rev.map(|r| r.revision_number);
+        if let Some(rn) = origin_revision {
+            max_origin_rev = Some(max_origin_rev.map_or(rn, |cur| cur.max(rn)));
+        }
+
+        let added_delta = match cand.origin_rev {
+            Some(rev) => {
+                let d_notes = compute_added_text_delta(&order.raw_notes, &rev.raw_notes_snapshot);
+                let d_guide =
+                    compute_added_text_delta(&order.guideline_text, &rev.guideline_text_snapshot);
+                let d_docx = compute_added_text_delta(
+                    &order.raw_docx_extracted_text,
+                    &rev.raw_docx_extracted_text_snapshot,
+                );
+                [d_notes, d_guide, d_docx]
+                    .into_iter()
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            }
+            None => String::new(),
+        };
+
+        let resolved_reason =
+            evaluate_missing_item_resolution(&cand.label, order, cand.origin_rev, &added_delta);
+        let resolved = resolved_reason.is_some();
+
+        let dto = FollowupMissingItemDto {
+            id: stable_missing_item_id(&cand.label),
+            label: cand.label,
+            source_kind: cand.source_kind.to_string(),
+            source_label: cand.source_label,
+            origin_revision,
+            resolved,
+            resolved_reason,
+        };
+        if resolved {
+            resolved_items.push(dto);
+        } else {
+            unresolved_items.push(dto);
+        }
+    }
+
+    let pending_count = unresolved_items.len();
+    let resolved_count = resolved_items.len();
+    let source_mode = if has_rev_source && has_cur_source {
+        "mixed"
+    } else if has_rev_source || checked_revision_number.is_some() {
+        "revision_log"
+    } else if pending_count + resolved_count > 0 {
+        "current"
+    } else {
+        "none"
+    };
+
+    let wa_rev_context = if matches!(source_mode, "revision_log" | "mixed") {
+        max_origin_rev
+    } else {
+        None
+    };
+    let unresolved_labels: Vec<String> = unresolved_items.iter().map(|i| i.label.clone()).collect();
+    let wa_followup_text = compose_post_deal_followup_wa(
+        &order.client_name,
+        &order.order_code,
+        order.report_type,
+        &unresolved_labels,
+        wa_rev_context,
+    );
+
+    let mut items = unresolved_items;
+    items.extend(resolved_items);
+
+    FollowupMissingSummaryDto {
+        source_mode: source_mode.to_string(),
+        source_revision_number: max_origin_rev,
+        pending_count,
+        resolved_count,
+        items,
+        wa_followup_text,
+    }
 }
 
 pub fn wa_draft_claims_complete(text: &str) -> bool {
@@ -2268,5 +3286,223 @@ PKL di PT Maju Jaya Teknologi dari SMKN 1 Bandung.";
             false_pos.is_none(),
             "Must not treat 'topik 2 / batas 5' as margin spec: {false_pos:?}"
         );
+    }
+
+    fn sample_order_dto() -> OrderDto {
+        OrderDto {
+            id: "ord-1".to_string(),
+            order_code: "DF-261231-TEST".to_string(),
+            client_name: "Siti".to_string(),
+            client_wa: "081234567890".to_string(),
+            report_type: ReportType::Pkl,
+            package_type: PackageType::PaketLengkap,
+            deadline_at: "2027-01-10T00:00:00Z".to_string(),
+            status: OrderStatus::Drafting,
+            raw_notes: "Kegiatan PKL di bengkel otomotif selama satu bulan.".to_string(),
+            guideline_text: "A4 margin 4-4-3-3 Times New Roman 12pt spasi 1.5".to_string(),
+            raw_docx_extracted_text: String::new(),
+            extracted_guideline: None,
+            quote_estimate: None,
+            wa_reply_draft: Some("Estimasi biaya Rp 100.000 balas GAS".to_string()),
+            outline: None,
+            draft_sections: None,
+            generated_docx_filename: Some("Laporan_PKL.docx".to_string()),
+            generated_docx_size_bytes: Some(1024),
+            qa_report: None,
+            flywheel_idea_id: None,
+            created_by: "admin".to_string(),
+            created_at: "2026-12-30T00:00:00Z".to_string(),
+            updated_at: "2026-12-31T00:00:00Z".to_string(),
+            completed_at: None,
+            files: Vec::new(),
+        }
+    }
+
+    fn sample_revision(
+        rev_num: i64,
+        trigger: &str,
+        raw_notes_snapshot: &str,
+        markers: Vec<QaIssue>,
+        draft_sections: Option<Vec<DraftChapter>>,
+    ) -> OrderRevisionDto {
+        OrderRevisionDto {
+            id: format!("rev-{rev_num}"),
+            order_id: "ord-1".to_string(),
+            revision_number: rev_num,
+            trigger_event: trigger.to_string(),
+            status_at_snapshot: OrderStatus::QaReview,
+            note: None,
+            raw_notes_snapshot: raw_notes_snapshot.to_string(),
+            guideline_text_snapshot: "A4 margin 4-4-3-3 Times New Roman 12pt spasi 1.5".to_string(),
+            raw_docx_extracted_text_snapshot: String::new(),
+            client_files: Vec::new(),
+            draft_sections,
+            generated_docx_filename: Some(format!("Laporan_v{rev_num}.docx")),
+            generated_docx_size_bytes: Some(1024),
+            qa_report: Some(QaReport {
+                score: 80,
+                passed: true,
+                typos: Vec::new(),
+                term_consistency: Vec::new(),
+                chapter_completeness: Vec::new(),
+                confirmation_markers: markers,
+                checklist: Vec::new(),
+                summary: format!("QA Rev #{rev_num}"),
+            }),
+            qa_preview_files: Vec::new(),
+            created_by: "agent:qa-reviewer".to_string(),
+            created_at: "2026-12-30T10:00:00Z".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_followup_missing_pulls_from_previous_revision_log_when_qa_cleared() {
+        let order = sample_order_dto();
+        let rev1 = sample_revision(
+            1,
+            "qa_completed",
+            &order.raw_notes,
+            vec![
+                QaIssue {
+                    location: "BAB I".to_string(),
+                    issue: "[PERLU KONFIRMASI KLIEN: Tanggal mulai PKL]".to_string(),
+                    suggestion: "Lengkapi".to_string(),
+                },
+                QaIssue {
+                    location: "Halaman Pengesahan".to_string(),
+                    issue: "[PERLU KONFIRMASI KLIEN: Nama & NIP pembimbing]".to_string(),
+                    suggestion: "Lengkapi".to_string(),
+                },
+                QaIssue {
+                    location: "BAB II".to_string(),
+                    issue: "[PERLU KONFIRMASI KLIEN: Alamat lengkap instansi]".to_string(),
+                    suggestion: "Lengkapi".to_string(),
+                },
+            ],
+            None,
+        );
+
+        let summary = compute_order_followup_missing(&order, &[rev1]);
+        assert_eq!(summary.source_mode, "revision_log");
+        assert_eq!(summary.source_revision_number, Some(1));
+        assert_eq!(summary.pending_count, 3);
+        assert_eq!(summary.resolved_count, 0);
+        assert!(summary.items.iter().all(|i| i.origin_revision == Some(1)));
+
+        let wa = summary
+            .wa_followup_text
+            .expect("should generate post-deal WA follow-up");
+        assert!(wa.contains("Rev #1"));
+        assert!(wa.contains("Tanggal mulai PKL"));
+        assert!(wa.contains("Nama & NIP pembimbing"));
+        assert!(wa.contains("Alamat lengkap instansi"));
+        assert!(!wa.contains("Estimasi biaya"));
+        assert!(!wa.contains("GAS"));
+        assert!(!wa.contains("Rp "));
+    }
+
+    #[test]
+    fn test_followup_missing_dynamically_resolves_as_data_and_files_are_filled() {
+        let mut order = sample_order_dto();
+        let initial_notes = order.raw_notes.clone();
+        order.files.push(crate::models::OrderFileDto {
+            id: "f-photo".to_string(),
+            order_id: "ord-1".to_string(),
+            file_kind: "photo".to_string(),
+            storage_key: "orders/ord-1/photo.png".to_string(),
+            url: "https://example.com/photo.png".to_string(),
+            filename: "kegiatan.png".to_string(),
+            mime_type: "image/png".to_string(),
+            size_bytes: 512,
+            created_at: "2026-12-31T00:00:00Z".to_string(),
+        });
+        order.raw_notes = format!(
+            "{initial_notes}\nTanggal mulai PKL: 12 Januari 2026.\nPembimbing: Pak Budi, NIP 198001012005011001.\nJumlah peserta: 75 orang."
+        );
+
+        let rev1 = sample_revision(
+            1,
+            "qa_completed",
+            &initial_notes,
+            vec![
+                QaIssue {
+                    location: "Lampiran".to_string(),
+                    issue: "[PERLU KONFIRMASI KLIEN: Foto dokumentasi kegiatan]".to_string(),
+                    suggestion: "Upload foto".to_string(),
+                },
+                QaIssue {
+                    location: "BAB I".to_string(),
+                    issue: "[PERLU KONFIRMASI KLIEN: Tanggal mulai PKL]".to_string(),
+                    suggestion: "Lengkapi".to_string(),
+                },
+                QaIssue {
+                    location: "Halaman Pengesahan".to_string(),
+                    issue: "[PERLU KONFIRMASI KLIEN: Nama & NIP pembimbing]".to_string(),
+                    suggestion: "Lengkapi".to_string(),
+                },
+                QaIssue {
+                    location: "BAB III".to_string(),
+                    issue: "[PERLU KONFIRMASI KLIEN: Jumlah peserta]".to_string(),
+                    suggestion: "Lengkapi".to_string(),
+                },
+                QaIssue {
+                    location: "BAB II".to_string(),
+                    issue: "[PERLU KONFIRMASI KLIEN: Alamat lengkap instansi]".to_string(),
+                    suggestion: "Lengkapi".to_string(),
+                },
+            ],
+            None,
+        );
+
+        let summary = compute_order_followup_missing(&order, &[rev1]);
+        assert_eq!(summary.pending_count, 1, "items: {:?}", summary.items);
+        assert_eq!(summary.resolved_count, 4, "items: {:?}", summary.items);
+
+        let resolved_items: Vec<_> = summary.items.iter().filter(|i| i.resolved).collect();
+        assert!(resolved_items
+            .iter()
+            .all(|i| i.resolved_reason.as_deref().is_some_and(|r| !r.is_empty())));
+
+        let pending = &summary.items[0];
+        assert!(!pending.resolved);
+        assert!(pending.label.contains("Alamat lengkap instansi"));
+
+        let wa = summary.wa_followup_text.expect("still 1 pending item");
+        assert!(wa.contains("Alamat lengkap instansi"));
+        assert!(!wa.contains("Foto dokumentasi kegiatan"));
+        assert!(!wa.contains("Tanggal mulai PKL"));
+        assert!(!wa.contains("Nama & NIP pembimbing"));
+        assert!(!wa.contains("Jumlah peserta"));
+    }
+
+    #[test]
+    fn test_followup_missing_does_not_resurrect_old_rev1_markers_after_clean_rev2_qa() {
+        let order = sample_order_dto();
+        let rev2_clean = sample_revision(2, "qa_completed", &order.raw_notes, Vec::new(), None);
+        let rev1_dirty = sample_revision(
+            1,
+            "qa_completed",
+            &order.raw_notes,
+            vec![
+                QaIssue {
+                    location: "BAB I".to_string(),
+                    issue: "[PERLU KONFIRMASI KLIEN: Tanggal mulai PKL]".to_string(),
+                    suggestion: "Lengkapi".to_string(),
+                },
+                QaIssue {
+                    location: "BAB II".to_string(),
+                    issue: "[PERLU KONFIRMASI KLIEN: Alamat lengkap instansi]".to_string(),
+                    suggestion: "Lengkapi".to_string(),
+                },
+            ],
+            None,
+        );
+
+        // revisions are ordered newest-first (revision_number DESC)
+        let summary = compute_order_followup_missing(&order, &[rev2_clean, rev1_dirty]);
+        assert_eq!(summary.source_revision_number, Some(2));
+        assert_eq!(summary.pending_count, 0);
+        assert_eq!(summary.resolved_count, 0);
+        assert!(summary.wa_followup_text.is_none());
     }
 }

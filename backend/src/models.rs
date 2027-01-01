@@ -730,6 +730,27 @@ pub struct OrderRevisionDto {
     pub created_at: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct FollowupMissingItemDto {
+    pub id: String,
+    pub label: String,
+    pub source_kind: String,
+    pub source_label: String,
+    pub origin_revision: Option<i64>,
+    pub resolved: bool,
+    pub resolved_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct FollowupMissingSummaryDto {
+    pub source_mode: String,
+    pub source_revision_number: Option<i64>,
+    pub pending_count: usize,
+    pub resolved_count: usize,
+    pub items: Vec<FollowupMissingItemDto>,
+    pub wa_followup_text: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct OrderDetailDto {
     #[serde(flatten)]
@@ -737,6 +758,7 @@ pub struct OrderDetailDto {
     pub activities: Vec<OrderActivityDto>,
     pub pending_permissions: Vec<PermissionRequestDto>,
     pub revisions: Vec<OrderRevisionDto>,
+    pub followup_missing: FollowupMissingSummaryDto,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]

@@ -2454,3 +2454,274 @@ async fn test_audit_security_and_consistency_regressions() {
         .unwrap();
     assert_eq!(bad_qa.status(), StatusCode::BAD_REQUEST);
 }
+
+#[tokio::test]
+async fn test_revised_order_followup_missing_from_revision_log_and_dynamic_resolution() {
+    let (app, _tmp) = setup_app().await;
+    let jwt = login_admin(&app).await;
+    let deadline = (Utc::now() + Duration::days(5)).to_rfc3339();
+
+    let mp = build_multipart(
+        "REVMISSINGBOUND",
+        &[
+            ("client_name", "Nadia"),
+            ("client_wa", "081299990000"),
+            ("report_type", "pkl"),
+            ("package_type", "paket_lengkap"),
+            ("deadline_at", &deadline),
+            ("raw_notes", "Kegiatan workshop instalasi jaringan dasar."),
+            (
+                "guideline_text",
+                "Kertas A4 margin 4-4-3-3 Times New Roman 12pt spasi 1.5",
+            ),
+        ],
+        &[],
+    );
+    let created = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/orders")
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    "multipart/form-data; boundary=REVMISSINGBOUND",
+                )
+                .body(Body::from(mp))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let order = json_body(created).await;
+    let order_id = order["id"].as_str().unwrap().to_string();
+
+    // Advance straight to drafting so we can upload docx + submit worker QA
+    let to_draft = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/state"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "target_status": "drafting" }).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(to_draft.status(), StatusCode::OK);
+
+    // Upload docx #1
+    let fake_docx_1 = b"PK\x03\x04rev1-docx-content".to_vec();
+    let d1 = build_multipart(
+        "REVDOCX1",
+        &[],
+        &[(
+            "docx",
+            "laporan_v1.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            fake_docx_1,
+        )],
+    );
+    let up1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/docx"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    "multipart/form-data; boundary=REVDOCX1",
+                )
+                .body(Body::from(d1))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(up1.status(), StatusCode::OK);
+
+    // Submit QA #1 (creates Rev #1 with 3 confirmation markers)
+    let qa_payload = json!({
+        "build_version": "v1",
+        "qa_report": {
+            "score": 76,
+            "passed": true,
+            "typos": [],
+            "term_consistency": [],
+            "chapter_completeness": [],
+            "confirmation_markers": [
+                {
+                    "location": "BAB III",
+                    "issue": "[PERLU KONFIRMASI KLIEN: Jumlah peserta workshop]",
+                    "suggestion": "Lengkapi angka peserta"
+                },
+                {
+                    "location": "Lampiran",
+                    "issue": "[PERLU KONFIRMASI KLIEN: Foto dokumentasi kegiatan]",
+                    "suggestion": "Unggah foto kegiatan"
+                },
+                {
+                    "location": "BAB II",
+                    "issue": "[PERLU KONFIRMASI KLIEN: Alamat lengkap instansi]",
+                    "suggestion": "Isi alamat lengkap"
+                }
+            ],
+            "checklist": [],
+            "summary": "3 marker perlu dilengkapi"
+        }
+    });
+    let qa_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/worker/qa"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(qa_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(qa_resp.status(), StatusCode::OK);
+
+    // Upload docx #2 (replaces docx #1 and clears live qa_report to null) & roll back to drafting
+    let fake_docx_2 = b"PK\x03\x04rev2-docx-content".to_vec();
+    let d2 = build_multipart(
+        "REVDOCX2",
+        &[],
+        &[(
+            "docx",
+            "laporan_v2.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            fake_docx_2,
+        )],
+    );
+    let up2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/docx"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    "multipart/form-data; boundary=REVDOCX2",
+                )
+                .body(Body::from(d2))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(up2.status(), StatusCode::OK);
+
+    let rollback = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/state"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({ "target_status": "drafting", "reason": "Revisi data dari klien" })
+                        .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(rollback.status(), StatusCode::OK);
+
+    // GET order detail: live qa_report is null, so followup_missing must pull from Rev #1!
+    let get_after_rev = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/v1/orders/{order_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_after_rev.status(), StatusCode::OK);
+    let detail = json_body(get_after_rev).await;
+    assert!(detail["qa_report"].is_null());
+    let fm = &detail["followup_missing"];
+    assert_eq!(fm["source_mode"], "revision_log");
+    assert_eq!(fm["source_revision_number"], 1);
+    assert_eq!(fm["pending_count"], 3);
+    let wa1 = fm["wa_followup_text"].as_str().unwrap();
+    assert!(wa1.contains("Jumlah peserta workshop"));
+    assert!(wa1.contains("Foto dokumentasi kegiatan"));
+    assert!(wa1.contains("Alamat lengkap instansi"));
+    assert!(!wa1.contains("GAS"));
+    assert!(!wa1.contains("Estimasi biaya"));
+
+    // Upload 1 client photo
+    let png_1x1: Vec<u8> = vec![
+        0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48, 0x44,
+        0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00, 0x00, 0x1F,
+        0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0A, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9C, 0x63, 0x00,
+        0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00, 0x00, 0x00, 0x00, 0x49,
+        0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+    ];
+    let photo_mp = build_multipart(
+        "REVPHOTO1",
+        &[],
+        &[("photo", "workshop.png", "image/png", png_1x1)],
+    );
+    let add_photo = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/v1/orders/{order_id}/files"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(
+                    header::CONTENT_TYPE,
+                    "multipart/form-data; boundary=REVPHOTO1",
+                )
+                .body(Body::from(photo_mp))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(add_photo.status(), StatusCode::OK);
+
+    // Update raw_notes with workshop participant count
+    let patch_notes = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("PATCH")
+                .uri(format!("/api/v1/orders/{order_id}"))
+                .header(header::AUTHORIZATION, format!("Bearer {jwt}"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({
+                        "raw_notes": "Kegiatan workshop instalasi jaringan dasar.\nJumlah peserta workshop: 90 orang."
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(patch_notes.status(), StatusCode::OK);
+    let updated_detail = json_body(patch_notes).await;
+    let fm2 = &updated_detail["followup_missing"];
+    assert_eq!(fm2["pending_count"], 1, "followup_missing={fm2}");
+    assert_eq!(fm2["resolved_count"], 2, "followup_missing={fm2}");
+    let wa2 = fm2["wa_followup_text"].as_str().unwrap();
+    assert!(wa2.contains("Alamat lengkap instansi"));
+    assert!(!wa2.contains("Foto dokumentasi kegiatan"));
+    assert!(!wa2.contains("Jumlah peserta workshop"));
+}

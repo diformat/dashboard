@@ -338,10 +338,30 @@ export interface OrderRevision {
 	created_at: string;
 }
 
+export interface FollowupMissingItem {
+	id: string;
+	label: string;
+	source_kind: string;
+	source_label: string;
+	origin_revision: number | null;
+	resolved: boolean;
+	resolved_reason: string | null;
+}
+
+export interface FollowupMissingSummary {
+	source_mode: 'revision_log' | 'current' | 'mixed' | 'none' | string;
+	source_revision_number: number | null;
+	pending_count: number;
+	resolved_count: number;
+	items: FollowupMissingItem[];
+	wa_followup_text: string | null;
+}
+
 export interface OrderDetail extends Order {
 	activities: OrderActivity[];
 	pending_permissions: PermissionRequest[];
 	revisions: OrderRevision[];
+	followup_missing: FollowupMissingSummary;
 }
 
 export interface OrderListResponse {

@@ -16,9 +16,10 @@ use uuid::Uuid;
 use crate::{
     agents::{
         collect_outline_confirmation_items, collect_qa_confirmation_items,
-        compose_confirmation_checklist_wa, permission_payload_for_quote, reconcile_wa_reply_draft,
-        run_agent1_guideline_and_quote, run_agent2_draft_sections, run_agent2_outline,
-        run_agent3_qa_review, run_flywheel_anonymizer, OrderAgentInput, WaDraftContext,
+        compose_confirmation_checklist_wa, compute_order_followup_missing,
+        permission_payload_for_quote, reconcile_wa_reply_draft, run_agent1_guideline_and_quote,
+        run_agent2_draft_sections, run_agent2_outline, run_agent3_qa_review,
+        run_flywheel_anonymizer, OrderAgentInput, WaDraftContext,
     },
     auth::Principal,
     db::record_order_activity,
@@ -728,16 +729,19 @@ async fn fetch_order_detail(state: &AppState, id: &str) -> Result<OrderDetailDto
     .bind(id)
     .fetch_all(&state.pool)
     .await?;
-    let revisions = rev_rows
+    let revisions: Vec<OrderRevisionDto> = rev_rows
         .into_iter()
         .map(|r| revision_row_to_dto(r, state))
         .collect();
+    let order = order_row_to_dto(row, files);
+    let followup_missing = compute_order_followup_missing(&order, &revisions);
 
     Ok(OrderDetailDto {
-        order: order_row_to_dto(row, files),
+        order,
         activities,
         pending_permissions,
         revisions,
+        followup_missing,
     })
 }
 

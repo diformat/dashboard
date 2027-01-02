@@ -104,6 +104,10 @@ pub enum ApiScope {
     MarketingRead,
     #[serde(rename = "marketing:write")]
     MarketingWrite,
+    #[serde(rename = "scout:read")]
+    ScoutRead,
+    #[serde(rename = "scout:write")]
+    ScoutWrite,
 }
 
 impl ApiScope {
@@ -118,6 +122,8 @@ impl ApiScope {
             ApiScope::ResearchWrite => "research:write",
             ApiScope::MarketingRead => "marketing:read",
             ApiScope::MarketingWrite => "marketing:write",
+            ApiScope::ScoutRead => "scout:read",
+            ApiScope::ScoutWrite => "scout:write",
         }
     }
 
@@ -132,6 +138,8 @@ impl ApiScope {
             "research:write" => Some(ApiScope::ResearchWrite),
             "marketing:read" => Some(ApiScope::MarketingRead),
             "marketing:write" => Some(ApiScope::MarketingWrite),
+            "scout:read" => Some(ApiScope::ScoutRead),
+            "scout:write" => Some(ApiScope::ScoutWrite),
             _ => None,
         }
     }
@@ -667,6 +675,8 @@ pub struct OrderDto {
     pub order_code: String,
     pub client_name: String,
     pub client_wa: String,
+    pub major: String,
+    pub institution_name: String,
     pub report_type: ReportType,
     pub package_type: PackageType,
     pub deadline_at: String,
@@ -751,6 +761,193 @@ pub struct FollowupMissingSummaryDto {
     pub wa_followup_text: Option<String>,
 }
 
+// ---------- Divisi Scout (Company Intel & Scraper) ----------
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ScoutRequestStatus {
+    Pending,
+    InProgress,
+    Completed,
+    Failed,
+}
+
+impl ScoutRequestStatus {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            ScoutRequestStatus::Pending => "pending",
+            ScoutRequestStatus::InProgress => "in_progress",
+            ScoutRequestStatus::Completed => "completed",
+            ScoutRequestStatus::Failed => "failed",
+        }
+    }
+
+    pub fn from_db(s: &str) -> Self {
+        match s {
+            "in_progress" => ScoutRequestStatus::InProgress,
+            "completed" => ScoutRequestStatus::Completed,
+            "failed" => ScoutRequestStatus::Failed,
+            _ => ScoutRequestStatus::Pending,
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "pending" => Some(ScoutRequestStatus::Pending),
+            "in_progress" | "in-progress" => Some(ScoutRequestStatus::InProgress),
+            "completed" => Some(ScoutRequestStatus::Completed),
+            "failed" => Some(ScoutRequestStatus::Failed),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ScoutSourceDto {
+    pub title: String,
+    pub url: String,
+    #[serde(default)]
+    pub snippet: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, ToSchema)]
+pub struct CompanyProfileDto {
+    pub official_name: String,
+    #[serde(default)]
+    pub industry: Option<String>,
+    #[serde(default)]
+    pub address: Option<String>,
+    #[serde(default)]
+    pub city: Option<String>,
+    #[serde(default)]
+    pub website: Option<String>,
+    #[serde(default)]
+    pub phone: Option<String>,
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub founded_year: Option<String>,
+    #[serde(default)]
+    pub overview: Option<String>,
+    #[serde(default)]
+    pub vision: Option<String>,
+    #[serde(default)]
+    pub mission: Vec<String>,
+    #[serde(default)]
+    pub products_services: Vec<String>,
+    #[serde(default)]
+    pub org_structure: Option<String>,
+    #[serde(default)]
+    pub operating_hours: Option<String>,
+    #[serde(default)]
+    pub additional_facts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct CompanyScrapeRequestDto {
+    pub id: String,
+    pub order_id: Option<String>,
+    pub order_code: Option<String>,
+    pub company_name: String,
+    pub company_url: Option<String>,
+    pub location_hint: Option<String>,
+    pub focus_fields: Vec<String>,
+    pub request_notes: String,
+    pub status: ScoutRequestStatus,
+    pub priority: String,
+    pub requested_by_type: String,
+    pub requested_by_id: String,
+    pub requested_by_label: String,
+    pub locked_by: Option<String>,
+    pub locked_until: Option<String>,
+    pub result_profile: Option<CompanyProfileDto>,
+    pub result_summary: Option<String>,
+    pub sources: Vec<ScoutSourceDto>,
+    pub raw_excerpt: Option<String>,
+    pub scrape_method: Option<String>,
+    pub llm_used: bool,
+    pub last_error: Option<String>,
+    pub applied_to_order_at: Option<String>,
+    pub applied_by: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+    pub completed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ScoutStatsResponse {
+    pub total: i64,
+    pub pending: i64,
+    pub in_progress: i64,
+    pub completed: i64,
+    pub failed: i64,
+    pub applied_count: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ScoutRequestListResponse {
+    pub items: Vec<CompanyScrapeRequestDto>,
+    pub total: i64,
+    pub limit: i64,
+    pub offset: i64,
+}
+
+#[derive(Debug, Clone, Deserialize, IntoParams)]
+pub struct ListScoutRequestsQuery {
+    pub status: Option<String>,
+    pub order_id: Option<String>,
+    pub q: Option<String>,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct CreateScoutRequestPayload {
+    pub order_id: Option<String>,
+    pub company_name: String,
+    pub company_url: Option<String>,
+    pub location_hint: Option<String>,
+    #[serde(default)]
+    pub focus_fields: Vec<String>,
+    pub request_notes: Option<String>,
+    pub priority: Option<String>,
+    pub run_immediately: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct OrderScoutRequestPayload {
+    pub company_name: Option<String>,
+    pub company_url: Option<String>,
+    pub location_hint: Option<String>,
+    #[serde(default)]
+    pub focus_fields: Vec<String>,
+    pub request_notes: Option<String>,
+    pub priority: Option<String>,
+    pub run_immediately: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, Deserialize, ToSchema)]
+pub struct ClaimScoutRequest {
+    pub lease_seconds: Option<i64>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct SubmitScoutResultRequest {
+    pub result_profile: CompanyProfileDto,
+    pub result_summary: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<ScoutSourceDto>,
+    pub raw_excerpt: Option<String>,
+    pub scrape_method: Option<String>,
+    pub llm_used: Option<bool>,
+    pub apply_to_order: Option<bool>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct FailScoutRequest {
+    pub error: String,
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct OrderDetailDto {
     #[serde(flatten)]
@@ -759,6 +956,13 @@ pub struct OrderDetailDto {
     pub pending_permissions: Vec<PermissionRequestDto>,
     pub revisions: Vec<OrderRevisionDto>,
     pub followup_missing: FollowupMissingSummaryDto,
+    pub scout_requests: Vec<CompanyScrapeRequestDto>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ApplyScoutToOrderResponse {
+    pub request: CompanyScrapeRequestDto,
+    pub order: OrderDetailDto,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -802,6 +1006,8 @@ pub struct ListOrdersQuery {
 pub struct UpdateOrderRequest {
     pub client_name: Option<String>,
     pub client_wa: Option<String>,
+    pub major: Option<String>,
+    pub institution_name: Option<String>,
     pub report_type: Option<ReportType>,
     pub package_type: Option<PackageType>,
     pub deadline_at: Option<String>,
@@ -810,8 +1016,85 @@ pub struct UpdateOrderRequest {
     pub guideline_text: Option<String>,
     pub extracted_guideline: Option<ExtractedGuideline>,
     pub quote_estimate: Option<QuoteEstimate>,
+    pub sync_wa_reply_draft: Option<bool>,
     pub wa_reply_draft: Option<String>,
     pub outline: Option<Vec<OutlineChapter>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OrderPricingConfig {
+    pub paket_rapi_base_idr: i64,
+    pub paket_lengkap_base_idr: i64,
+    pub base_pages_included: i64,
+    pub extra_page_step: i64,
+    pub extra_page_fee_idr: i64,
+    pub base_chapters_included: i64,
+    pub extra_chapter_fee_idr: i64,
+    pub express_max_hours: i64,
+    pub express_multiplier: f64,
+    pub priority_max_hours: i64,
+    pub priority_multiplier: f64,
+    pub rounding_unit_idr: i64,
+}
+
+impl Default for OrderPricingConfig {
+    fn default() -> Self {
+        Self {
+            paket_rapi_base_idr: 45_000,
+            paket_lengkap_base_idr: 120_000,
+            base_pages_included: 20,
+            extra_page_step: 10,
+            extra_page_fee_idr: 15_000,
+            base_chapters_included: 5,
+            extra_chapter_fee_idr: 10_000,
+            express_max_hours: 24,
+            express_multiplier: 0.50,
+            priority_max_hours: 72,
+            priority_multiplier: 0.25,
+            rounding_unit_idr: 1_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct OrderPricingConfigResponse {
+    #[serde(flatten)]
+    pub config: OrderPricingConfig,
+    pub is_custom: bool,
+    pub updated_by: Option<String>,
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize, ToSchema)]
+pub struct UpdateOrderPricingConfigRequest {
+    pub paket_rapi_base_idr: Option<i64>,
+    pub paket_lengkap_base_idr: Option<i64>,
+    pub base_pages_included: Option<i64>,
+    pub extra_page_step: Option<i64>,
+    pub extra_page_fee_idr: Option<i64>,
+    pub base_chapters_included: Option<i64>,
+    pub extra_chapter_fee_idr: Option<i64>,
+    pub express_max_hours: Option<i64>,
+    pub express_multiplier: Option<f64>,
+    pub priority_max_hours: Option<i64>,
+    pub priority_multiplier: Option<f64>,
+    pub rounding_unit_idr: Option<i64>,
+    pub reset_to_default: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct PublicPricingResponse {
+    pub paket_rapi_base_idr: i64,
+    pub paket_lengkap_base_idr: i64,
+    pub base_pages_included: i64,
+    pub extra_page_step: i64,
+    pub extra_page_fee_idr: i64,
+    pub base_chapters_included: i64,
+    pub extra_chapter_fee_idr: i64,
+    pub express_max_hours: i64,
+    pub express_multiplier: f64,
+    pub priority_max_hours: i64,
+    pub priority_multiplier: f64,
 }
 
 #[derive(Debug, Clone, Deserialize, ToSchema)]

@@ -21,6 +21,7 @@ pub mod marketing;
 pub mod media;
 pub mod models;
 pub mod routes;
+pub mod scout;
 pub mod storage;
 pub mod telegram;
 

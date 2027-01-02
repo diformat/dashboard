@@ -60,6 +60,8 @@
 			return (
 				o.client_name.toLowerCase().includes(q) ||
 				o.order_code.toLowerCase().includes(q) ||
+				(o.major ?? '').toLowerCase().includes(q) ||
+				(o.institution_name ?? '').toLowerCase().includes(q) ||
 				(o.generated_docx_filename ?? '').toLowerCase().includes(q)
 			);
 		});
@@ -454,6 +456,11 @@
 								<p class="text-xs font-medium uppercase" style="color: var(--ink-muted);">
 									{order.report_type} · {order.package_type === 'paket_lengkap' ? 'Paket Lengkap' : 'Paket Rapi'}
 								</p>
+								{#if order.major || order.institution_name}
+									<p class="text-[11px] truncate" style="color: var(--ink-secondary);">
+										{[order.major, order.institution_name].filter(Boolean).join(' · ')}
+									</p>
+								{/if}
 							</div>
 
 							<span

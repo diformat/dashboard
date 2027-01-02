@@ -64,6 +64,23 @@ impl Principal {
         }
     }
 
+    pub fn require_any_scope(&self, allowed: &[ApiScope]) -> Result<(), AppError> {
+        match self {
+            Principal::Admin { .. } => Ok(()),
+            Principal::ApiKey { scopes, .. } => {
+                if allowed.iter().any(|s| scopes.contains(s)) {
+                    Ok(())
+                } else {
+                    let labels: Vec<&str> = allowed.iter().map(|s| s.as_str()).collect();
+                    Err(AppError::Forbidden(format!(
+                        "API key needs one of scopes: {}",
+                        labels.join(", ")
+                    )))
+                }
+            }
+        }
+    }
+
     pub fn actor_tuple(&self) -> (&'static str, String, String) {
         match self {
             Principal::Admin { id, username } => ("admin", id.clone(), format!("admin:{username}")),
@@ -84,6 +101,8 @@ impl Principal {
                 ApiScope::ResearchWrite.as_str().to_string(),
                 ApiScope::MarketingRead.as_str().to_string(),
                 ApiScope::MarketingWrite.as_str().to_string(),
+                ApiScope::ScoutRead.as_str().to_string(),
+                ApiScope::ScoutWrite.as_str().to_string(),
             ],
             Principal::ApiKey { scopes, .. } => {
                 scopes.iter().map(|s| s.as_str().to_string()).collect()

@@ -18,7 +18,9 @@ export type ApiScope =
 	| 'research:read'
 	| 'research:write'
 	| 'marketing:read'
-	| 'marketing:write';
+	| 'marketing:write'
+	| 'scout:read'
+	| 'scout:write';
 
 export interface Slide {
 	id: string;
@@ -278,6 +280,8 @@ export interface Order {
 	order_code: string;
 	client_name: string;
 	client_wa: string;
+	major: string;
+	institution_name: string;
 	report_type: ReportType;
 	package_type: PackageType;
 	deadline_at: string;
@@ -357,11 +361,120 @@ export interface FollowupMissingSummary {
 	wa_followup_text: string | null;
 }
 
+export type ScoutRequestStatus = 'pending' | 'in_progress' | 'completed' | 'failed';
+
+export interface ScoutSource {
+	title: string;
+	url: string;
+	snippet?: string | null;
+}
+
+export interface CompanyProfile {
+	official_name: string;
+	industry?: string | null;
+	address?: string | null;
+	city?: string | null;
+	website?: string | null;
+	phone?: string | null;
+	email?: string | null;
+	founded_year?: string | null;
+	overview?: string | null;
+	vision?: string | null;
+	mission: string[];
+	products_services: string[];
+	org_structure?: string | null;
+	operating_hours?: string | null;
+	additional_facts: string[];
+}
+
+export interface CompanyScrapeRequest {
+	id: string;
+	order_id: string | null;
+	order_code: string | null;
+	company_name: string;
+	company_url: string | null;
+	location_hint: string | null;
+	focus_fields: string[];
+	request_notes: string;
+	status: ScoutRequestStatus;
+	priority: string;
+	requested_by_type: string;
+	requested_by_id: string;
+	requested_by_label: string;
+	locked_by: string | null;
+	locked_until: string | null;
+	result_profile: CompanyProfile | null;
+	result_summary: string | null;
+	sources: ScoutSource[];
+	raw_excerpt: string | null;
+	scrape_method: string | null;
+	llm_used: boolean;
+	last_error: string | null;
+	applied_to_order_at: string | null;
+	applied_by: string | null;
+	created_at: string;
+	updated_at: string;
+	completed_at: string | null;
+}
+
+export interface ScoutStatsResponse {
+	total: number;
+	pending: number;
+	in_progress: number;
+	completed: number;
+	failed: number;
+	applied_count: number;
+}
+
+export interface ScoutRequestListResponse {
+	items: CompanyScrapeRequest[];
+	total: number;
+	limit: number;
+	offset: number;
+}
+
+export interface CreateScoutRequestPayload {
+	order_id?: string | null;
+	company_name: string;
+	company_url?: string | null;
+	location_hint?: string | null;
+	focus_fields?: string[];
+	request_notes?: string;
+	priority?: 'normal' | 'urgent' | string;
+	run_immediately?: boolean;
+}
+
+export interface OrderScoutRequestPayload {
+	company_name?: string | null;
+	company_url?: string | null;
+	location_hint?: string | null;
+	focus_fields?: string[];
+	request_notes?: string;
+	priority?: 'normal' | 'urgent' | string;
+	run_immediately?: boolean;
+}
+
+export interface SubmitScoutResultPayload {
+	result_profile: CompanyProfile;
+	result_summary?: string | null;
+	sources?: ScoutSource[];
+	raw_excerpt?: string | null;
+	scrape_method?: string | null;
+	llm_used?: boolean;
+	apply_to_order?: boolean;
+}
+
 export interface OrderDetail extends Order {
 	activities: OrderActivity[];
 	pending_permissions: PermissionRequest[];
 	revisions: OrderRevision[];
 	followup_missing: FollowupMissingSummary;
+	scout_requests: CompanyScrapeRequest[];
+}
+
+export interface ApplyScoutToOrderResponse {
+	request: CompanyScrapeRequest;
+	order: OrderDetail;
 }
 
 export interface OrderListResponse {
@@ -391,6 +504,8 @@ export interface OrderStatsResponse {
 export interface UpdateOrderPayload {
 	client_name?: string;
 	client_wa?: string;
+	major?: string;
+	institution_name?: string;
 	report_type?: ReportType;
 	package_type?: PackageType;
 	deadline_at?: string;
@@ -399,8 +514,60 @@ export interface UpdateOrderPayload {
 	guideline_text?: string;
 	extracted_guideline?: ExtractedGuideline;
 	quote_estimate?: QuoteEstimate;
+	sync_wa_reply_draft?: boolean;
 	wa_reply_draft?: string;
 	outline?: OutlineChapter[];
+}
+
+export interface OrderPricingConfig {
+	paket_rapi_base_idr: number;
+	paket_lengkap_base_idr: number;
+	base_pages_included: number;
+	extra_page_step: number;
+	extra_page_fee_idr: number;
+	base_chapters_included: number;
+	extra_chapter_fee_idr: number;
+	express_max_hours: number;
+	express_multiplier: number;
+	priority_max_hours: number;
+	priority_multiplier: number;
+	rounding_unit_idr: number;
+}
+
+export interface OrderPricingConfigResponse extends OrderPricingConfig {
+	is_custom: boolean;
+	updated_by: string | null;
+	updated_at: string | null;
+}
+
+export interface UpdateOrderPricingConfigPayload {
+	paket_rapi_base_idr?: number;
+	paket_lengkap_base_idr?: number;
+	base_pages_included?: number;
+	extra_page_step?: number;
+	extra_page_fee_idr?: number;
+	base_chapters_included?: number;
+	extra_chapter_fee_idr?: number;
+	express_max_hours?: number;
+	express_multiplier?: number;
+	priority_max_hours?: number;
+	priority_multiplier?: number;
+	rounding_unit_idr?: number;
+	reset_to_default?: boolean;
+}
+
+export interface PublicPricingResponse {
+	paket_rapi_base_idr: number;
+	paket_lengkap_base_idr: number;
+	base_pages_included: number;
+	extra_page_step: number;
+	extra_page_fee_idr: number;
+	base_chapters_included: number;
+	extra_chapter_fee_idr: number;
+	express_max_hours: number;
+	express_multiplier: number;
+	priority_max_hours: number;
+	priority_multiplier: number;
 }
 
 export interface TransitionOrderStatePayload {
@@ -793,6 +960,7 @@ export type WorkplaceNoteRole =
 	| 'executive'
 	| 'workers'
 	| 'qa'
+	| 'scout'
 	| 'designer'
 	| 'researcher'
 	| 'marketing';

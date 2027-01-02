@@ -52,9 +52,11 @@ fn row_to_dto(row: WorkplaceNoteRow) -> WorkplaceNoteDto {
 fn validate_role(raw: &str) -> Result<String, AppError> {
     let normalized = raw.trim().to_ascii_lowercase();
     match normalized.as_str() {
-        "executive" | "workers" | "qa" | "designer" | "researcher" | "marketing" => Ok(normalized),
+        "executive" | "workers" | "qa" | "scout" | "designer" | "researcher" | "marketing" => {
+            Ok(normalized)
+        }
         other => Err(AppError::BadRequest(format!(
-            "Invalid author_role '{other}': expected executive, workers, qa, designer, researcher, or marketing"
+            "Invalid author_role '{other}': expected executive, workers, qa, scout, designer, researcher, or marketing"
         ))),
     }
 }
@@ -65,6 +67,10 @@ fn infer_role(principal: &Principal) -> String {
         Principal::ApiKey { scopes, .. } => {
             if scopes.contains(&ApiScope::OrdersRead) || scopes.contains(&ApiScope::OrdersWrite) {
                 "workers".to_string()
+            } else if scopes.contains(&ApiScope::ScoutRead)
+                || scopes.contains(&ApiScope::ScoutWrite)
+            {
+                "scout".to_string()
             } else if scopes.contains(&ApiScope::CarouselsRead)
                 || scopes.contains(&ApiScope::CarouselsWrite)
                 || scopes.contains(&ApiScope::CarouselsPublish)

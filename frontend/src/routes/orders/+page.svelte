@@ -9,12 +9,14 @@
 		fromLocalDatetimeInputValue,
 		isOrderInQaStage,
 		isOrderRawProductionStage,
+		ORDER_FILE_LIMITS,
 		ORDER_STATUS_META
 	} from '#lib/format.ts';
 	import { inbox } from '#lib/stores/inbox.svelte.ts';
 	import { toast } from '#lib/stores/toast.svelte.ts';
 	import type {
 		Order,
+		OrderPricingConfigResponse,
 		OrderStatsResponse,
 		OrderStatus,
 		PackageType,
@@ -24,10 +26,14 @@
 		BookOpen,
 		CalendarClock,
 		FileCheck,
+		FileScan,
 		FileText,
 		Image as ImageIcon,
 		Plus,
+		RotateCcw,
+		Save,
 		Search,
+		SlidersHorizontal,
 		Sparkles,
 		X,
 		ArrowRight,
@@ -37,6 +43,7 @@
 
 	let orders = $state<Order[]>([]);
 	let stats = $state<OrderStatsResponse | null>(null);
+	let pricingConfig = $state<OrderPricingConfigResponse | null>(null);
 	let loading = $state(true);
 
 	let pipelineScope = $state<'workers' | 'all'>('workers');
@@ -48,20 +55,139 @@
 	let creating = $state(false);
 	let newClientName = $state('');
 	let newClientWa = $state('');
+	let newMajor = $state('');
+	let newInstitutionName = $state('');
 	let newReportType = $state<ReportType>('pkl');
 	let newPackageType = $state<PackageType>('paket_lengkap');
 	let newDeadlineLocal = $state(defaultDeadline());
 	let newRawNotes = $state('');
 	let newGuidelineText = $state('');
-	let newRawDocx = $state<File | null>(null);
-	let newGuidelineFile = $state<File | null>(null);
+	let newRawDocxFiles = $state<File[]>([]);
+	let newGuidelineFiles = $state<File[]>([]);
+	let newScannedDocs = $state<File[]>([]);
 	let newPhotos = $state<File[]>([]);
+
+	// Global Pricing Config Modal
+	let showPricingModal = $state(false);
+	let savingPricing = $state(false);
+	let editPaketRapiBase = $state(45000);
+	let editPaketLengkapBase = $state(120000);
+	let editBasePages = $state(20);
+	let editExtraPageStep = $state(10);
+	let editExtraPageFee = $state(15000);
+	let editBaseChapters = $state(5);
+	let editExtraChapterFee = $state(10000);
+	let editExpressHours = $state(24);
+	let editExpressPct = $state(50);
+	let editPriorityHours = $state(72);
+	let editPriorityPct = $state(25);
+	let editRoundingUnit = $state(1000);
 
 	let loadSeq = 0;
 	let searchTimer: ReturnType<typeof setTimeout> | null = null;
 
 	const workerStatusKeys: OrderStatus[] = ['intake_pending', 'quoted', 'outline_approval', 'drafting'];
 	const qaStatusKeys: OrderStatus[] = ['qa_review', 'ready_to_send', 'completed_acc'];
+
+	function simulateQuote(
+		pkg: PackageType,
+		pages: number,
+		chapters: number,
+		urgency: 'reguler' | 'prioritas' | 'express'
+	): number {
+		const base = pkg === 'paket_rapi' ? Number(editPaketRapiBase) || 0 : Number(editPaketLengkapBase) || 0;
+		const incPages = Math.max(1, Number(editBasePages) || 20);
+		const step = Math.max(1, Number(editExtraPageStep) || 10);
+		const extraPageFee = Math.max(0, Number(editExtraPageFee) || 0);
+		const incChapters = Math.max(1, Number(editBaseChapters) || 5);
+		const extraChFee = Math.max(0, Number(editExtraChapterFee) || 0);
+		const extraPageTiers = Math.floor((Math.max(0, pages - incPages) + (step - 1)) / step);
+		const extraChapters = Math.max(0, chapters - incChapters);
+		const subtotal = base + extraPageTiers * extraPageFee + extraChapters * extraChFee;
+		const mult =
+			urgency === 'express'
+				? Math.max(0, Number(editExpressPct) || 0) / 100
+				: urgency === 'prioritas'
+					? Math.max(0, Number(editPriorityPct) || 0) / 100
+					: 0;
+		const unit = Math.max(1, Number(editRoundingUnit) || 1000);
+		const urgencyFee = Math.round((subtotal * mult) / unit) * unit;
+		return subtotal + urgencyFee;
+	}
+
+	const simRapiReguler = $derived(simulateQuote('paket_rapi', 20, 5, 'reguler'));
+	const simLengkapPrioritas = $derived(simulateQuote('paket_lengkap', 30, 6, 'prioritas'));
+	const simLengkapExpress = $derived(simulateQuote('paket_lengkap', 30, 6, 'express'));
+
+	function populatePricingForm(cfg: OrderPricingConfigResponse | null) {
+		editPaketRapiBase = cfg?.paket_rapi_base_idr ?? 45000;
+		editPaketLengkapBase = cfg?.paket_lengkap_base_idr ?? 120000;
+		editBasePages = cfg?.base_pages_included ?? 20;
+		editExtraPageStep = cfg?.extra_page_step ?? 10;
+		editExtraPageFee = cfg?.extra_page_fee_idr ?? 15000;
+		editBaseChapters = cfg?.base_chapters_included ?? 5;
+		editExtraChapterFee = cfg?.extra_chapter_fee_idr ?? 10000;
+		editExpressHours = cfg?.express_max_hours ?? 24;
+		editExpressPct = Math.round((cfg?.express_multiplier ?? 0.5) * 100);
+		editPriorityHours = cfg?.priority_max_hours ?? 72;
+		editPriorityPct = Math.round((cfg?.priority_multiplier ?? 0.25) * 100);
+		editRoundingUnit = cfg?.rounding_unit_idr ?? 1000;
+	}
+
+	async function openPricingModal() {
+		try {
+			pricingConfig = await api.getOrderPricingConfig();
+		} catch {
+			// keep cached config or defaults
+		}
+		populatePricingForm(pricingConfig);
+		showPricingModal = true;
+	}
+
+	async function handleSavePricing(e: SubmitEvent) {
+		e.preventDefault();
+		if (savingPricing) return;
+		savingPricing = true;
+		try {
+			const updated = await api.updateOrderPricingConfig({
+				paket_rapi_base_idr: Math.round(Number(editPaketRapiBase) || 0),
+				paket_lengkap_base_idr: Math.round(Number(editPaketLengkapBase) || 0),
+				base_pages_included: Math.round(Number(editBasePages) || 20),
+				extra_page_step: Math.round(Number(editExtraPageStep) || 10),
+				extra_page_fee_idr: Math.round(Number(editExtraPageFee) || 0),
+				base_chapters_included: Math.round(Number(editBaseChapters) || 5),
+				extra_chapter_fee_idr: Math.round(Number(editExtraChapterFee) || 0),
+				express_max_hours: Math.round(Number(editExpressHours) || 24),
+				express_multiplier: Math.max(0, Number(editExpressPct) || 0) / 100,
+				priority_max_hours: Math.round(Number(editPriorityHours) || 72),
+				priority_multiplier: Math.max(0, Number(editPriorityPct) || 0) / 100,
+				rounding_unit_idr: Math.round(Number(editRoundingUnit) || 1000)
+			});
+			pricingConfig = updated;
+			populatePricingForm(updated);
+			showPricingModal = false;
+			toast.success('Tarif global berhasil disimpan! Form /order & Agent 1 langsung pakai harga baru.');
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal menyimpan pengaturan tarif');
+		} finally {
+			savingPricing = false;
+		}
+	}
+
+	async function handleResetPricing() {
+		if (savingPricing) return;
+		savingPricing = true;
+		try {
+			const reset = await api.updateOrderPricingConfig({ reset_to_default: true });
+			pricingConfig = reset;
+			populatePricingForm(reset);
+			toast.success('Tarif dikembalikan ke default awal.');
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal mereset tarif');
+		} finally {
+			savingPricing = false;
+		}
+	}
 
 	const qaTotalCount = $derived.by(() => {
 		if (!stats) return orders.filter(isOrderInQaStage).length;
@@ -96,22 +222,87 @@
 		}, 250);
 	}
 
+	function appendLimitedFiles(
+		current: File[],
+		incomingList: FileList | null,
+		limit: number,
+		label: string
+	): File[] {
+		const incoming = incomingList ? Array.from(incomingList) : [];
+		if (incoming.length === 0) return current;
+		const seen = new Set(current.map((f) => `${f.name}:${f.size}:${f.lastModified}`));
+		const next = [...current];
+		let dropped = 0;
+		for (const file of incoming) {
+			const key = `${file.name}:${file.size}:${file.lastModified}`;
+			if (seen.has(key)) continue;
+			if (next.length >= limit) {
+				dropped += 1;
+				continue;
+			}
+			seen.add(key);
+			next.push(file);
+		}
+		if (dropped > 0) {
+			toast.error(`Maksimal ${limit} file ${label} per order (${dropped} file tidak ditambahkan).`);
+		}
+		return next;
+	}
+
+	function handleAdminRawDocxChange(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		newRawDocxFiles = appendLimitedFiles(
+			newRawDocxFiles,
+			input.files,
+			ORDER_FILE_LIMITS.raw_docx,
+			'Dokumen Mentah'
+		);
+		input.value = '';
+	}
+
+	function handleAdminGuidelineChange(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		newGuidelineFiles = appendLimitedFiles(
+			newGuidelineFiles,
+			input.files,
+			ORDER_FILE_LIMITS.guideline,
+			'Buku Panduan'
+		);
+		input.value = '';
+	}
+
+	function handleAdminScannedDocsChange(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		newScannedDocs = appendLimitedFiles(
+			newScannedDocs,
+			input.files,
+			ORDER_FILE_LIMITS.scanned_doc,
+			'Scan Dokumen'
+		);
+		input.value = '';
+	}
+
 	function handleAdminPhotosChange(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
-		const incoming = input.files ? Array.from(input.files) : [];
-		if (incoming.length > 0) {
-			const seen = new Set(newPhotos.map((f) => `${f.name}:${f.size}:${f.lastModified}`));
-			const next = [...newPhotos];
-			for (const file of incoming) {
-				const key = `${file.name}:${file.size}:${file.lastModified}`;
-				if (!seen.has(key)) {
-					seen.add(key);
-					next.push(file);
-				}
-			}
-			newPhotos = next;
-		}
+		newPhotos = appendLimitedFiles(
+			newPhotos,
+			input.files,
+			ORDER_FILE_LIMITS.photo,
+			'Foto Dokumentasi'
+		);
 		input.value = '';
+	}
+
+	function removeAdminRawDocxAt(idx: number) {
+		newRawDocxFiles = newRawDocxFiles.filter((_, i) => i !== idx);
+	}
+
+	function removeAdminGuidelineAt(idx: number) {
+		newGuidelineFiles = newGuidelineFiles.filter((_, i) => i !== idx);
+	}
+
+	function removeAdminScannedDocAt(idx: number) {
+		newScannedDocs = newScannedDocs.filter((_, i) => i !== idx);
 	}
 
 	function removeAdminPhotoAt(idx: number) {
@@ -122,18 +313,20 @@
 		const seq = ++loadSeq;
 		loading = true;
 		try {
-			const [listRes, statsRes] = await Promise.all([
+			const [listRes, statsRes, cfgRes] = await Promise.all([
 				api.listOrders({
 					status: statusFilter !== 'all' ? statusFilter : undefined,
 					report_type: reportFilter !== 'all' ? reportFilter : undefined,
 					q: searchQuery.trim() || undefined,
 					sort: 'created_desc'
 				}),
-				api.ordersStats()
+				api.ordersStats(),
+				api.getOrderPricingConfig().catch(() => null)
 			]);
 			if (seq !== loadSeq) return;
 			orders = listRes.items;
 			stats = statsRes;
+			if (cfgRes) pricingConfig = cfgRes;
 		} catch (err) {
 			if (seq !== loadSeq) return;
 			toast.error(err instanceof Error ? err.message : 'Gagal memuat daftar order');
@@ -167,13 +360,16 @@
 			const fd = new FormData();
 			fd.set('client_name', newClientName.trim());
 			fd.set('client_wa', newClientWa.trim());
+			fd.set('major', newMajor.trim());
+			fd.set('institution_name', newInstitutionName.trim());
 			fd.set('report_type', newReportType);
 			fd.set('package_type', newPackageType);
 			fd.set('deadline_at', deadlineIso);
 			fd.set('raw_notes', newRawNotes.trim());
 			fd.set('guideline_text', newGuidelineText.trim());
-			if (newRawDocx) fd.append('raw_docx', newRawDocx);
-			if (newGuidelineFile) fd.append('guideline', newGuidelineFile);
+			for (const df of newRawDocxFiles) fd.append('raw_docx', df);
+			for (const gf of newGuidelineFiles) fd.append('guideline', gf);
+			for (const sf of newScannedDocs) fd.append('scanned_doc', sf);
 			for (const p of newPhotos) fd.append('photos', p);
 
 			const created = await api.createOrder(fd);
@@ -181,11 +377,14 @@
 			showCreateModal = false;
 			newClientName = '';
 			newClientWa = '';
+			newMajor = '';
+			newInstitutionName = '';
 			newDeadlineLocal = defaultDeadline();
 			newRawNotes = '';
 			newGuidelineText = '';
-			newRawDocx = null;
-			newGuidelineFile = null;
+			newRawDocxFiles = [];
+			newGuidelineFiles = [];
+			newScannedDocs = [];
 			newPhotos = [];
 			await Promise.all([loadData(), inbox.refresh()]);
 		} catch (err) {
@@ -248,6 +447,10 @@
 			<a href="/order" target="_blank" rel="noopener noreferrer" class="btn-ghost">
 				Buka Form Publik
 			</a>
+			<button type="button" onclick={openPricingModal} class="btn-ghost">
+				<SlidersHorizontal class="h-4 w-4 text-[#2563EB] dark:text-[#93C5FD]" />
+				Atur Tarif
+			</button>
 			<button type="button" onclick={openCreateModal} class="btn-cobalt">
 				<Plus class="h-4 w-4" />
 				Input Order
@@ -392,7 +595,7 @@
 			<input
 				type="search"
 				class="archival-input pl-9"
-				placeholder="Cari kode order, nama klien, atau catatan..."
+				placeholder="Cari kode order, nama klien, jurusan, atau instansi..."
 				bind:value={searchQuery}
 				oninput={scheduleSearchReload}
 			/>
@@ -462,6 +665,11 @@
 							<p class="text-xs mt-0.5 font-medium uppercase" style="color: var(--ink-muted);">
 								{o.report_type} · {o.package_type === 'paket_lengkap' ? 'Paket Lengkap' : 'Paket Rapi'}
 							</p>
+							{#if o.major || o.institution_name}
+								<p class="text-[11px] mt-0.5 truncate" style="color: var(--ink-secondary);">
+									{[o.major, o.institution_name].filter(Boolean).join(' · ')}
+								</p>
+							{/if}
 						</div>
 
 						{#if o.generated_docx_filename}
@@ -532,6 +740,21 @@
 					</div>
 				</div>
 
+				<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+					<div>
+						<label for="adm-major" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
+							Jurusan / Program Studi
+						</label>
+						<input id="adm-major" type="text" class="archival-input" placeholder="Mis. Teknik Informatika / Akuntansi" bind:value={newMajor} />
+					</div>
+					<div>
+						<label for="adm-inst" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
+							Nama Instansi / Kampus / Sekolah
+						</label>
+						<input id="adm-inst" type="text" class="archival-input" placeholder="Mis. Universitas / SMK / PT..." bind:value={newInstitutionName} />
+					</div>
+				</div>
+
 				<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
 					<div>
 						<label for="adm-type" class="block text-[11px] font-bold uppercase tracking-[0.08em] mb-1" style="color: var(--ink-secondary);">
@@ -549,8 +772,8 @@
 							Paket
 						</label>
 						<select id="adm-pkg" class="archival-input" bind:value={newPackageType}>
-							<option value="paket_rapi">Paket Rapi</option>
-							<option value="paket_lengkap">Paket Lengkap</option>
+							<option value="paket_rapi">Paket Rapi ({formatIdr(pricingConfig?.paket_rapi_base_idr ?? 45000)}+)</option>
+							<option value="paket_lengkap">Paket Lengkap ({formatIdr(pricingConfig?.paket_lengkap_base_idr ?? 120000)}+)</option>
 						</select>
 					</div>
 					<div>
@@ -583,20 +806,24 @@
 								<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-[#2563EB]/12 text-[#2563EB]">
 									<FileText class="h-3.5 w-3.5" />
 								</span>
-								<span>Dokumen Mentah</span>
+								<span>Dokumen Mentah ({newRawDocxFiles.length}/{ORDER_FILE_LIMITS.raw_docx})</span>
 								<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--ink-muted);">.docx / .txt / .md</span>
 							</div>
-							<label class="btn-ghost text-[11px] py-1 px-2.5 cursor-pointer">
-								{newRawDocx ? 'Ganti' : 'Pilih File'}
-								<input type="file" accept=".docx,.txt,.md" class="hidden" onchange={(e) => { const input = e.currentTarget as HTMLInputElement; const f = input.files?.[0]; if (f) newRawDocx = f; input.value = ''; }} />
+							<label class="btn-ghost text-[11px] py-1 px-2.5 {newRawDocxFiles.length >= ORDER_FILE_LIMITS.raw_docx ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
+								{newRawDocxFiles.length >= ORDER_FILE_LIMITS.raw_docx ? 'Penuh' : 'Tambah File'}
+								<input type="file" accept=".docx,.txt,.md" multiple disabled={newRawDocxFiles.length >= ORDER_FILE_LIMITS.raw_docx} class="hidden" onchange={handleAdminRawDocxChange} />
 							</label>
 						</div>
-						{#if newRawDocx}
-							<div class="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1" style="border-color: var(--border-hairline); background-color: var(--bg-surface);">
-								<span class="font-semibold truncate" style="color: var(--ink-primary);">{newRawDocx.name}</span>
-								<button type="button" onclick={() => (newRawDocx = null)} class="p-0.5 rounded hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus dokumen mentah">
-									<X class="h-3.5 w-3.5" />
-								</button>
+						{#if newRawDocxFiles.length > 0}
+							<div class="flex flex-wrap gap-1.5">
+								{#each newRawDocxFiles as df, idx (`${df.name}-${df.size}-${df.lastModified}`)}
+									<span class="inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold max-w-full" style="border-color: var(--border-hairline); background-color: var(--bg-surface); color: var(--ink-primary);">
+										<span class="truncate max-w-[160px]">{df.name}</span>
+										<button type="button" onclick={() => removeAdminRawDocxAt(idx)} class="hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus {df.name}">
+											<X class="h-3 w-3" />
+										</button>
+									</span>
+								{/each}
 							</div>
 						{/if}
 					</div>
@@ -608,37 +835,70 @@
 								<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-amber-500/15 text-amber-700 dark:text-amber-300">
 									<BookOpen class="h-3.5 w-3.5" />
 								</span>
-								<span>Buku Panduan Format</span>
+								<span>Buku Panduan Format ({newGuidelineFiles.length}/{ORDER_FILE_LIMITS.guideline})</span>
 								<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--ink-muted);">.pdf / .docx / .txt / gambar</span>
 							</div>
-							<label class="btn-ghost text-[11px] py-1 px-2.5 cursor-pointer">
-								{newGuidelineFile ? 'Ganti' : 'Pilih Panduan'}
-								<input type="file" accept=".pdf,.docx,.txt,.md,image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.jfif" class="hidden" onchange={(e) => { const input = e.currentTarget as HTMLInputElement; const f = input.files?.[0]; if (f) newGuidelineFile = f; input.value = ''; }} />
+							<label class="btn-ghost text-[11px] py-1 px-2.5 {newGuidelineFiles.length >= ORDER_FILE_LIMITS.guideline ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
+								{newGuidelineFiles.length >= ORDER_FILE_LIMITS.guideline ? 'Penuh' : 'Tambah Panduan'}
+								<input type="file" accept=".pdf,.docx,.txt,.md,image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.jfif" multiple disabled={newGuidelineFiles.length >= ORDER_FILE_LIMITS.guideline} class="hidden" onchange={handleAdminGuidelineChange} />
 							</label>
 						</div>
-						{#if newGuidelineFile}
-							<div class="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1" style="border-color: var(--border-hairline); background-color: var(--bg-surface);">
-								<span class="font-semibold truncate" style="color: var(--ink-primary);">{newGuidelineFile.name}</span>
-								<button type="button" onclick={() => (newGuidelineFile = null)} class="p-0.5 rounded hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus buku panduan">
-									<X class="h-3.5 w-3.5" />
-								</button>
+						{#if newGuidelineFiles.length > 0}
+							<div class="flex flex-wrap gap-1.5">
+								{#each newGuidelineFiles as gf, idx (`${gf.name}-${gf.size}-${gf.lastModified}`)}
+									<span class="inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold max-w-full" style="border-color: var(--border-hairline); background-color: var(--bg-surface); color: var(--ink-primary);">
+										<span class="truncate max-w-[160px]">{gf.name}</span>
+										<button type="button" onclick={() => removeAdminGuidelineAt(idx)} class="hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus {gf.name}">
+											<X class="h-3 w-3" />
+										</button>
+									</span>
+								{/each}
 							</div>
 						{/if}
 					</div>
 
-					<!-- Domain 3: Foto Kegiatan -->
+					<!-- Domain 3: Scan Dokumen -->
+					<div class="rounded-xl border p-3 space-y-1.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<div class="flex items-center gap-2 font-bold" style="color: var(--ink-primary);">
+								<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-violet-500/15 text-violet-700 dark:text-violet-300">
+									<FileScan class="h-3.5 w-3.5" />
+								</span>
+								<span>Scan Dokumen ({newScannedDocs.length}/{ORDER_FILE_LIMITS.scanned_doc})</span>
+								<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--ink-muted);">.pdf / gambar hasil scan</span>
+							</div>
+							<label class="btn-ghost text-[11px] py-1 px-2.5 {newScannedDocs.length >= ORDER_FILE_LIMITS.scanned_doc ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
+								{newScannedDocs.length >= ORDER_FILE_LIMITS.scanned_doc ? 'Penuh' : 'Tambah Scan'}
+								<input type="file" accept=".pdf,application/pdf,image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.jfif,.gif,.bmp,.avif" multiple disabled={newScannedDocs.length >= ORDER_FILE_LIMITS.scanned_doc} class="hidden" onchange={handleAdminScannedDocsChange} />
+							</label>
+						</div>
+						{#if newScannedDocs.length > 0}
+							<div class="flex flex-wrap gap-1.5">
+								{#each newScannedDocs as sf, idx (`${sf.name}-${sf.size}-${sf.lastModified}`)}
+									<span class="inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold max-w-full" style="border-color: var(--border-hairline); background-color: var(--bg-surface); color: var(--ink-primary);">
+										<span class="truncate max-w-[160px]">{sf.name}</span>
+										<button type="button" onclick={() => removeAdminScannedDocAt(idx)} class="hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus {sf.name}">
+											<X class="h-3 w-3" />
+										</button>
+									</span>
+								{/each}
+							</div>
+						{/if}
+					</div>
+
+					<!-- Domain 4: Foto Dokumentasi -->
 					<div class="rounded-xl border p-3 space-y-1.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<div class="flex items-center gap-2 font-bold" style="color: var(--ink-primary);">
 								<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
 									<ImageIcon class="h-3.5 w-3.5" />
 								</span>
-								<span>Foto Kegiatan ({newPhotos.length})</span>
+								<span>Foto Dokumentasi ({newPhotos.length}/{ORDER_FILE_LIMITS.photo})</span>
 								<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--ink-muted);">.png / .jpg / .webp / .jfif / .gif</span>
 							</div>
-							<label class="btn-ghost text-[11px] py-1 px-2.5 cursor-pointer">
-								Tambah Foto
-								<input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.jfif,.gif,.bmp,.avif" multiple class="hidden" onchange={handleAdminPhotosChange} />
+							<label class="btn-ghost text-[11px] py-1 px-2.5 {newPhotos.length >= ORDER_FILE_LIMITS.photo ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
+								{newPhotos.length >= ORDER_FILE_LIMITS.photo ? 'Penuh' : 'Tambah Foto'}
+								<input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.jfif,.gif,.bmp,.avif" multiple disabled={newPhotos.length >= ORDER_FILE_LIMITS.photo} class="hidden" onchange={handleAdminPhotosChange} />
 							</label>
 						</div>
 						{#if newPhotos.length > 0}
@@ -663,6 +923,161 @@
 					<button type="submit" class="btn-cobalt" disabled={creating}>
 						{creating ? 'Menugaskan Workers...' : 'Simpan & Tugaskan Workers'}
 					</button>
+				</div>
+			</form>
+		</div>
+	</div>
+{/if}
+
+<!-- Global Order Pricing Config Modal -->
+{#if showPricingModal}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/60 backdrop-blur-xs">
+		<div class="paper-card w-full max-w-2xl max-h-[90vh] overflow-y-auto p-6 space-y-5" role="dialog" aria-modal="true" aria-labelledby="pricing-modal-title">
+			<div class="flex items-start justify-between gap-3">
+				<div>
+					<div class="flex flex-wrap items-center gap-2">
+						<h2 id="pricing-modal-title" class="text-lg font-extrabold" style="color: var(--ink-primary);">
+							Pengaturan Tarif &amp; Rumus Harga
+						</h2>
+						{#if pricingConfig?.is_custom}
+							<span class="pill-label pill-cobalt text-[10px]">Custom Aktif</span>
+						{:else}
+							<span class="pill-label text-[10px]" style="background-color: var(--bg-subtle); color: var(--ink-muted);">Default</span>
+						{/if}
+					</div>
+					<p class="text-xs mt-1" style="color: var(--ink-muted);">
+						Perubahan langsung berlaku untuk form publik <span class="font-mono">/order</span> dan kalkulasi otomatis Agent 1 pada order baru.
+					</p>
+				</div>
+				<button type="button" onclick={() => (showPricingModal = false)} class="btn-ghost p-1.5" aria-label="Tutup">
+					<X class="h-4 w-4" />
+				</button>
+			</div>
+
+			<form onsubmit={handleSavePricing} class="space-y-5">
+				<!-- Harga Dasar -->
+				<div class="space-y-2.5">
+					<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
+						1. Harga Dasar per Paket (IDR)
+					</h3>
+					<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+						<label class="block space-y-1">
+							<span class="text-xs font-bold" style="color: var(--ink-secondary);">Paket Rapi (format saja)</span>
+							<input type="number" min="0" step="1000" class="archival-input w-full font-mono text-sm" bind:value={editPaketRapiBase} required />
+						</label>
+						<label class="block space-y-1">
+							<span class="text-xs font-bold" style="color: var(--ink-secondary);">Paket Lengkap (susun + format)</span>
+							<input type="number" min="0" step="1000" class="archival-input w-full font-mono text-sm" bind:value={editPaketLengkapBase} required />
+						</label>
+					</div>
+				</div>
+
+				<!-- Kompleksitas Halaman & BAB -->
+				<div class="space-y-2.5">
+					<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
+						2. Biaya Kompleksitas Halaman &amp; BAB
+					</h3>
+					<div class="grid grid-cols-1 sm:grid-cols-3 gap-3">
+						<label class="block space-y-1">
+							<span class="text-xs font-bold" style="color: var(--ink-secondary);">Batas hal. dasar</span>
+							<input type="number" min="1" max="500" class="archival-input w-full font-mono text-sm" bind:value={editBasePages} required />
+						</label>
+						<label class="block space-y-1">
+							<span class="text-xs font-bold" style="color: var(--ink-secondary);">Kelipatan hal. ekstra</span>
+							<input type="number" min="1" max="200" class="archival-input w-full font-mono text-sm" bind:value={editExtraPageStep} required />
+						</label>
+						<label class="block space-y-1">
+							<span class="text-xs font-bold" style="color: var(--ink-secondary);">Biaya / kelipatan (IDR)</span>
+							<input type="number" min="0" step="1000" class="archival-input w-full font-mono text-sm" bind:value={editExtraPageFee} required />
+						</label>
+					</div>
+					<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+						<label class="block space-y-1">
+							<span class="text-xs font-bold" style="color: var(--ink-secondary);">Batas jumlah BAB dasar</span>
+							<input type="number" min="1" max="30" class="archival-input w-full font-mono text-sm" bind:value={editBaseChapters} required />
+						</label>
+						<label class="block space-y-1">
+							<span class="text-xs font-bold" style="color: var(--ink-secondary);">Biaya per BAB ekstra (IDR)</span>
+							<input type="number" min="0" step="1000" class="archival-input w-full font-mono text-sm" bind:value={editExtraChapterFee} required />
+						</label>
+					</div>
+				</div>
+
+				<!-- Biaya Urgensi -->
+				<div class="space-y-2.5">
+					<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
+						3. Biaya Urgensi Deadline &amp; Pembulatan
+					</h3>
+					<div class="grid grid-cols-2 sm:grid-cols-5 gap-3">
+						<label class="block space-y-1">
+							<span class="text-[11px] font-bold" style="color: var(--ink-secondary);">Express ≤ (jam)</span>
+							<input type="number" min="1" max="720" class="archival-input w-full font-mono text-xs" bind:value={editExpressHours} required />
+						</label>
+						<label class="block space-y-1">
+							<span class="text-[11px] font-bold" style="color: var(--ink-secondary);">Express (+%)</span>
+							<input type="number" min="0" max="500" step="1" class="archival-input w-full font-mono text-xs" bind:value={editExpressPct} required />
+						</label>
+						<label class="block space-y-1">
+							<span class="text-[11px] font-bold" style="color: var(--ink-secondary);">Prioritas ≤ (jam)</span>
+							<input type="number" min="1" max="2160" class="archival-input w-full font-mono text-xs" bind:value={editPriorityHours} required />
+						</label>
+						<label class="block space-y-1">
+							<span class="text-[11px] font-bold" style="color: var(--ink-secondary);">Prioritas (+%)</span>
+							<input type="number" min="0" max="500" step="1" class="archival-input w-full font-mono text-xs" bind:value={editPriorityPct} required />
+						</label>
+						<label class="block space-y-1 col-span-2 sm:col-span-1">
+							<span class="text-[11px] font-bold" style="color: var(--ink-secondary);">Pembulatan (Rp)</span>
+							<input type="number" min="1" max="100000" step="500" class="archival-input w-full font-mono text-xs" bind:value={editRoundingUnit} required />
+						</label>
+					</div>
+				</div>
+
+				<!-- Live Simulator -->
+				<div class="rounded-xl border border-[#334155] bg-[#0F172A] text-white p-4 space-y-2.5">
+					<p class="text-[10.5px] font-bold uppercase tracking-[0.08em] text-[#93C5FD]">
+						Simulasi Harga Real-Time
+					</p>
+					<div class="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-xs">
+						<div class="rounded-lg bg-[#1E293B] border border-[#334155] p-3">
+							<p class="text-slate-300 text-[11px]">Paket Rapi · 20 hal · 5 BAB · Reguler</p>
+							<p class="font-mono font-extrabold text-base text-[#FEF08A] mt-1 tabular-nums">{formatIdr(simRapiReguler)}</p>
+						</div>
+						<div class="rounded-lg bg-[#1E293B] border border-[#334155] p-3">
+							<p class="text-slate-300 text-[11px]">Paket Lengkap · 30 hal · 6 BAB · Prioritas</p>
+							<p class="font-mono font-extrabold text-base text-white mt-1 tabular-nums">{formatIdr(simLengkapPrioritas)}</p>
+						</div>
+						<div class="rounded-lg bg-[#1E293B] border border-[#334155] p-3">
+							<p class="text-slate-300 text-[11px]">Paket Lengkap · 30 hal · 6 BAB · Express</p>
+							<p class="font-mono font-extrabold text-base text-emerald-300 mt-1 tabular-nums">{formatIdr(simLengkapExpress)}</p>
+						</div>
+					</div>
+				</div>
+
+				{#if pricingConfig?.updated_at}
+					<p class="text-[11px]" style="color: var(--ink-faint);">
+						Terakhir diubah {formatRelativeTime(pricingConfig.updated_at)} oleh {pricingConfig.updated_by ?? 'admin'}.
+					</p>
+				{/if}
+
+				<div class="flex flex-wrap items-center justify-between gap-2 pt-2 border-t" style="border-color: var(--border-hairline);">
+					<button
+						type="button"
+						onclick={handleResetPricing}
+						disabled={savingPricing}
+						class="btn-ghost text-xs"
+					>
+						<RotateCcw class="h-3.5 w-3.5" />
+						Reset Default
+					</button>
+					<div class="flex items-center gap-2">
+						<button type="button" onclick={() => (showPricingModal = false)} class="btn-ghost text-xs">
+							Batal
+						</button>
+						<button type="submit" disabled={savingPricing} class="btn-cobalt text-xs">
+							<Save class="h-3.5 w-3.5" />
+							{savingPricing ? 'Menyimpan...' : 'Simpan Tarif'}
+						</button>
+					</div>
 				</div>
 			</form>
 		</div>

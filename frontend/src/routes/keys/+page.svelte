@@ -29,14 +29,26 @@
 		'research:read': false,
 		'research:write': false,
 		'marketing:read': false,
-		'marketing:write': false
+		'marketing:write': false,
+		'scout:read': false,
+		'scout:write': false
 	});
 	let expiresInDays = $state<string | number | null>('');
 
 	let newlyCreatedKey = $state<string | null>(null);
 	let copiedNewKey = $state(false);
 
-	type SnippetTab = 'create' | 'ready' | 'claim' | 'ig_publish' | 'published' | 'failed' | 'orders' | 'research' | 'marketing';
+	type SnippetTab =
+		| 'create'
+		| 'ready'
+		| 'claim'
+		| 'ig_publish'
+		| 'published'
+		| 'failed'
+		| 'orders'
+		| 'scout'
+		| 'research'
+		| 'marketing';
 	let activeSnippet = $state<SnippetTab>('create');
 	let copiedSnippet = $state(false);
 
@@ -91,6 +103,28 @@ curl -sS "${apiBase}/api/v1/orders?status=intake_pending" \\
   -H "Authorization: Bearer ${sampleToken}" | jq
 
 curl -sS -X POST "${apiBase}/api/v1/orders/<ORDER_ID>/agents/extract-quote" \\
+  -H "Authorization: Bearer ${sampleToken}" | jq`;
+			case 'scout':
+				return `# 1. Workers request Divisi Scout mencari profil perusahaan dari sebuah order
+curl -sS -X POST "${apiBase}/api/v1/orders/<ORDER_ID>/scout-company" \\
+  -H "Authorization: Bearer ${sampleToken}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"company_name":"PT Nusantara Digital","location_hint":"Bandung","run_immediately":false}' | jq
+
+# 2. Scout Agent claim request berikutnya secara atomik
+curl -sS -X POST "${apiBase}/api/v1/scout/requests/claim-next" \\
+  -H "Authorization: Bearer ${sampleToken}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"lease_seconds":600}' | jq
+
+# 3. Scout Agent kirim hasil terstruktur
+curl -sS -X POST "${apiBase}/api/v1/scout/requests/<SCOUT_REQ_ID>/submit" \\
+  -H "Authorization: Bearer ${sampleToken}" \\
+  -H "Content-Type: application/json" \\
+  -d '{"result_profile":{"official_name":"PT Nusantara Digital","address":"Jl. Asia Afrika No. 88","overview":"Perusahaan layanan digital."},"sources":[{"title":"Profil","url":"https://nusantaradigital.co.id"}]}' | jq
+
+# 4. Workers baca & terapkan hasil ke catatan order (Source of Truth)
+curl -sS -X POST "${apiBase}/api/v1/scout/requests/<SCOUT_REQ_ID>/apply-to-order" \\
   -H "Authorization: Bearer ${sampleToken}" | jq`;
 			case 'research':
 				return `# Kirim kartu ide riset baru (masuk ke Inbox Permission)
@@ -338,6 +372,20 @@ curl -sS -X POST "${apiBase}/api/v1/marketing/reports/generate" \\
 						<p style="color: var(--ink-muted);">Generate laporan mingguan Marketing (LLM &amp; fallback)</p>
 					</div>
 				</label>
+				<label class="flex items-start gap-2.5 rounded-xl border p-2.5 cursor-pointer transition-colors hover:border-[#93C5FD]" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+					<input type="checkbox" class="mt-0.5 accent-[#0284C7]" bind:checked={selectedScopes['scout:read']} />
+					<div class="text-xs">
+						<p class="font-mono font-bold" style="color: var(--ink-primary);">scout:read</p>
+						<p style="color: var(--ink-muted);">Lihat statistik &amp; antrean Divisi Scout</p>
+					</div>
+				</label>
+				<label class="flex items-start gap-2.5 rounded-xl border p-2.5 cursor-pointer transition-colors hover:border-[#93C5FD]" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+					<input type="checkbox" class="mt-0.5 accent-[#0284C7]" bind:checked={selectedScopes['scout:write']} />
+					<div class="text-xs">
+						<p class="font-mono font-bold" style="color: var(--ink-primary);">scout:write</p>
+						<p style="color: var(--ink-muted);">Claim queue, run scrape, submit/fail hasil company</p>
+					</div>
+				</label>
 			</fieldset>
 
 			<div>
@@ -461,6 +509,7 @@ curl -sS -X POST "${apiBase}/api/v1/marketing/reports/generate" \\
 				{ id: 'published', label: 'POST Published' },
 				{ id: 'failed', label: 'POST Failed' },
 				{ id: 'orders', label: 'Orders Agent 1' },
+				{ id: 'scout', label: 'Scout Company' },
 				{ id: 'research', label: 'POST Research Ide' },
 				{ id: 'marketing', label: 'Marketing Weekly' }
 			] as tab (tab.id)}

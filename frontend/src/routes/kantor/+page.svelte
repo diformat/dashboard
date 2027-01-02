@@ -15,6 +15,7 @@
 		isOrderRawProductionStage,
 		ORDER_STATUS_META,
 		permissionEntityHref,
+		SCOUT_STATUS_META,
 		type DivisionId
 	} from '#lib/format.ts';
 	import DivisionIcon from '#lib/components/DivisionIcon.svelte';
@@ -22,6 +23,7 @@
 	import { toast } from '#lib/stores/toast.svelte.ts';
 	import type {
 		Carousel,
+		CompanyScrapeRequest,
 		InstagramConnection,
 		InstagramStatusResponse,
 		MarketingOverviewResponse,
@@ -29,6 +31,7 @@
 		OrderStatsResponse,
 		PermissionRequest,
 		ResearchIdea,
+		ScoutStatsResponse,
 		StatsResponse,
 		WorkplaceNote,
 		WorkplaceNoteColor,
@@ -74,6 +77,8 @@
 	// Data snapshots per division
 	let orderStats = $state<OrderStatsResponse | null>(null);
 	let recentOrders = $state<Order[]>([]);
+	let scoutStats = $state<ScoutStatsResponse | null>(null);
+	let recentScoutRequests = $state<CompanyScrapeRequest[]>([]);
 	let carouselStats = $state<StatsResponse | null>(null);
 	let recentCarousels = $state<Carousel[]>([]);
 	let igStatus = $state<InstagramStatusResponse | null>(null);
@@ -95,6 +100,7 @@
 
 	// Interactive state
 	let busyIdeaId = $state<string | null>(null);
+	let busyScoutId = $state<string | null>(null);
 	let generatingReport = $state(false);
 	let copiedNote = $state(false);
 	let busyPermId = $state<string | null>(null);
@@ -103,7 +109,7 @@
 	let refreshTimer: ReturnType<typeof setInterval> | null = null;
 	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
-	const divisionOrder: DivisionId[] = ['workers', 'qa', 'designer', 'researcher', 'marketing'];
+	const divisionOrder: DivisionId[] = ['workers', 'qa', 'scout', 'designer', 'researcher', 'marketing'];
 
 	const noteColorPalette: Record<
 		WorkplaceNoteColor,
@@ -158,6 +164,7 @@
 		{ id: 'executive', label: 'Executive' },
 		{ id: 'workers', label: 'Workers' },
 		{ id: 'qa', label: 'QA' },
+		{ id: 'scout', label: 'Scout' },
 		{ id: 'designer', label: 'Designer' },
 		{ id: 'researcher', label: 'Researcher' },
 		{ id: 'marketing', label: 'Marketing' }
@@ -224,6 +231,7 @@
 		const counts: Record<DivisionId, number> = {
 			workers: 0,
 			qa: 0,
+			scout: 0,
 			designer: 0,
 			researcher: 0,
 			marketing: 0
@@ -388,6 +396,8 @@
 				api.listResearchIdeas(),
 				api.getMarketingOverview(),
 				api.listWorkplaceNotes(8),
+				api.scoutStats(),
+				api.listScoutRequests({ limit: 6 }),
 				inbox.refresh()
 			]);
 
@@ -422,12 +432,49 @@
 				warnings += 1;
 			}
 
+			if (results[8].status === 'fulfilled') scoutStats = results[8].value;
+			else warnings += 1;
+
+			if (results[9].status === 'fulfilled') recentScoutRequests = results[9].value.items;
+			else warnings += 1;
+
 			loadWarningCount = warnings;
 			lastUpdatedAt = new Date().toISOString();
 		} finally {
 			loadInFlight = false;
 			loading = false;
 			refreshing = false;
+		}
+	}
+
+	async function handleRunScout(req: CompanyScrapeRequest) {
+		busyScoutId = req.id;
+		try {
+			const updated = await api.runScoutRequest(req.id);
+			if (updated.status === 'completed') {
+				toast.success(`Scrape selesai untuk "${updated.company_name}"!`);
+			} else {
+				toast.error(`Scrape gagal: ${updated.last_error ?? 'sumber tidak terjangkau'}`);
+			}
+			await loadAll(true);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal menjalankan scrape Scout');
+		} finally {
+			busyScoutId = null;
+		}
+	}
+
+	async function handleApplyScout(req: CompanyScrapeRequest) {
+		if (!req.order_id) return;
+		busyScoutId = `apply-${req.id}`;
+		try {
+			await api.applyScoutToOrder(req.id);
+			toast.success(`Data "${req.company_name}" diterapkan ke order ${req.order_code ?? ''}!`);
+			await loadAll(true);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal menerapkan data Scout ke order');
+		} finally {
+			busyScoutId = null;
 		}
 	}
 
@@ -1112,6 +1159,113 @@
 											{carouselStatusLabel(carousel.status)}
 										</span>
 									</a>
+								{/each}
+							</div>
+						{/if}
+					</div>
+				</section>
+			{/if}
+
+			<!-- DIVISI SCOUT -->
+			{#if showDivision('scout')}
+				<section class="paper-card p-5 space-y-4 flex flex-col">
+					<div class="flex items-start justify-between gap-3">
+						<div class="flex items-start gap-3 min-w-0">
+							<DivisionIcon division="scout" size="lg" badge />
+							<div class="min-w-0">
+								<div class="flex flex-wrap items-center gap-2">
+									<h2 class="text-base sm:text-lg font-extrabold" style="color: var(--ink-primary);">
+										{DIVISION_META.scout.label}
+									</h2>
+									{#if scoutStats && scoutStats.pending > 0}
+										<span class="rounded-full px-2 py-0.5 text-[10px] font-extrabold tabular-nums" style="background-color: rgba(2, 132, 199, 0.14); color: #0284C7;">
+											{scoutStats.pending} antre
+										</span>
+									{/if}
+								</div>
+								<p class="text-xs mt-0.5" style="color: var(--ink-muted);">
+									{DIVISION_META.scout.roleDesc}
+								</p>
+							</div>
+						</div>
+						<a href="/scout" class="btn-ghost text-xs py-1.5 px-2.5 shrink-0">
+							Buka
+							<ArrowUpRight class="h-3.5 w-3.5" />
+						</a>
+					</div>
+
+					<div class="grid grid-cols-3 gap-2">
+						<div class="rounded-xl border px-3 py-2 text-center" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+							<p class="text-[10px] font-bold uppercase tracking-[0.04em]" style="color: var(--ink-muted);">Pending</p>
+							<p class="text-base font-extrabold tabular-nums mt-0.5" style="color: var(--ink-primary);">{scoutStats ? scoutStats.pending : '—'}</p>
+						</div>
+						<div class="rounded-xl border px-3 py-2 text-center" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+							<p class="text-[10px] font-bold uppercase tracking-[0.04em]" style="color: var(--ink-muted);">Proses</p>
+							<p class="text-base font-extrabold tabular-nums mt-0.5" style="color: #0284C7;">{scoutStats ? scoutStats.in_progress : '—'}</p>
+						</div>
+						<div class="rounded-xl border px-3 py-2 text-center" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+							<p class="text-[10px] font-bold uppercase tracking-[0.04em]" style="color: var(--ink-muted);">Selesai</p>
+							<p class="text-base font-extrabold tabular-nums mt-0.5" style="color: var(--success);">{scoutStats ? scoutStats.completed : '—'}</p>
+						</div>
+					</div>
+
+					<div class="space-y-2 flex-1">
+						<p class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+							Request Scrape Perusahaan Terbaru
+						</p>
+						{#if recentScoutRequests.length === 0}
+							<div class="rounded-xl border p-4 text-xs text-center" style="border-color: var(--border-hairline); color: var(--ink-muted);">
+								Belum ada request perusahaan. Workers bisa minta Scout mencari profil PT/instansi langsung dari halaman detail order.
+							</div>
+						{:else}
+							<div class="space-y-2">
+								{#each recentScoutRequests.slice(0, 5) as req (req.id)}
+									<div class="rounded-xl border p-3 flex items-start justify-between gap-2" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+										<div class="min-w-0 space-y-1">
+											<div class="flex flex-wrap items-center gap-1.5">
+												<span
+													class="rounded-full px-2 py-0.5 text-[9.5px] font-extrabold uppercase border"
+													style="background-color: {(SCOUT_STATUS_META[req.status] ?? SCOUT_STATUS_META.pending).bg}; color: {(SCOUT_STATUS_META[req.status] ?? SCOUT_STATUS_META.pending).text}; border-color: {(SCOUT_STATUS_META[req.status] ?? SCOUT_STATUS_META.pending).border};"
+												>
+													{(SCOUT_STATUS_META[req.status] ?? SCOUT_STATUS_META.pending).label}
+												</span>
+												{#if req.order_id && req.order_code}
+													<a href="/orders/{req.order_id}" class="font-mono text-[10px] font-bold hover:underline" style="color: var(--accent-text);">
+														{req.order_code}
+													</a>
+												{/if}
+											</div>
+											<p class="text-xs font-extrabold truncate" style="color: var(--ink-primary);">
+												{req.company_name}
+											</p>
+											{#if req.result_summary}
+												<p class="text-[11px] line-clamp-1" style="color: var(--ink-muted);">
+													{req.result_summary}
+												</p>
+											{/if}
+										</div>
+										<div class="flex items-center gap-1.5 shrink-0">
+											{#if req.status === 'pending' || req.status === 'failed'}
+												<button
+													type="button"
+													disabled={busyScoutId !== null}
+													onclick={() => handleRunScout(req)}
+													class="btn-cobalt text-[10.5px] py-1 px-2"
+												>
+													{busyScoutId === req.id ? '...' : 'Scrape'}
+												</button>
+											{:else if req.status === 'completed' && req.order_id && !req.applied_to_order_at}
+												<button
+													type="button"
+													disabled={busyScoutId !== null}
+													onclick={() => handleApplyScout(req)}
+													class="btn-ghost text-[10.5px] py-1 px-2"
+												>
+													{busyScoutId === `apply-${req.id}` ? '...' : 'Apply'}
+												</button>
+											{/if}
+										</div>
+									</div>
 								{/each}
 							</div>
 						{/if}

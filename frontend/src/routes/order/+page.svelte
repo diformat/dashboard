@@ -1,16 +1,19 @@
 <script lang="ts">
+	import { onMount } from 'svelte';
 	import { api } from '#lib/api.ts';
 	import {
 		copyToClipboard,
 		formatIdr,
 		formatShortDate,
 		fromLocalDatetimeInputValue,
+		ORDER_FILE_LIMITS,
 		ORDER_STATUS_META
 	} from '#lib/format.ts';
 	import type {
 		PackageType,
 		PublicOrderCreateResponse,
 		PublicOrderStatusResponse,
+		PublicPricingResponse,
 		ReportType
 	} from '#lib/types.ts';
 	import { toast } from '#lib/stores/toast.svelte.ts';
@@ -19,6 +22,7 @@
 	import {
 		CheckCircle2,
 		Copy,
+		FileScan,
 		FileText,
 		Image as ImageIcon,
 		Search,
@@ -38,14 +42,31 @@
 	// Form state
 	let clientName = $state('');
 	let clientWa = $state('');
+	let major = $state('');
+	let institutionName = $state('');
 	let reportType = $state<ReportType>('pkl');
 	let packageType = $state<PackageType>('paket_lengkap');
 	let deadlineLocal = $state(defaultDeadlineValue());
 	let rawNotes = $state('');
 	let guidelineText = $state('');
 
-	let rawDocxFile = $state<File | null>(null);
-	let guidelineFile = $state<File | null>(null);
+	let publicPricing = $state<PublicPricingResponse>({
+		paket_rapi_base_idr: 45000,
+		paket_lengkap_base_idr: 120000,
+		base_pages_included: 20,
+		extra_page_step: 10,
+		extra_page_fee_idr: 15000,
+		base_chapters_included: 5,
+		extra_chapter_fee_idr: 10000,
+		express_max_hours: 24,
+		express_multiplier: 0.5,
+		priority_max_hours: 72,
+		priority_multiplier: 0.25
+	});
+
+	let rawDocxFiles = $state<File[]>([]);
+	let guidelineFiles = $state<File[]>([]);
+	let scannedDocFiles = $state<File[]>([]);
 	let photoFiles = $state<File[]>([]);
 
 	let submitting = $state(false);
@@ -58,56 +79,106 @@
 	let lookupResult = $state<PublicOrderStatusResponse | null>(null);
 	let lookupError = $state('');
 
+	function formatStartingBadge(idr: number): string {
+		if (idr >= 1000 && idr % 1000 === 0) {
+			return `Rp ${Math.round(idr / 1000)}rb+`;
+		}
+		return `${formatIdr(idr)}+`;
+	}
+
+	onMount(async () => {
+		try {
+			publicPricing = await api.publicOrderPricing();
+		} catch {
+			// Silent fallback to default starting prices
+		}
+	});
+
 	function defaultDeadlineValue(): string {
 		const dt = new Date(Date.now() + 4 * 24 * 60 * 60 * 1000);
 		const pad = (n: number) => String(n).padStart(2, '0');
 		return `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}T${pad(dt.getHours())}:00`;
 	}
 
+	function appendLimitedFiles(
+		current: File[],
+		incomingList: FileList | null,
+		limit: number,
+		label: string
+	): File[] {
+		const incoming = incomingList ? Array.from(incomingList) : [];
+		if (incoming.length === 0) return current;
+		const seen = new Set(current.map((f) => `${f.name}:${f.size}:${f.lastModified}`));
+		const next = [...current];
+		let dropped = 0;
+		for (const file of incoming) {
+			const key = `${file.name}:${file.size}:${file.lastModified}`;
+			if (seen.has(key)) continue;
+			if (next.length >= limit) {
+				dropped += 1;
+				continue;
+			}
+			seen.add(key);
+			next.push(file);
+		}
+		if (dropped > 0) {
+			toast.error(`Maksimal ${limit} file untuk ${label}. (${dropped} file tidak ditambahkan)`);
+		}
+		return next;
+	}
+
 	function handleDocxChange(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
-		const f = input.files?.[0];
-		if (f) {
-			rawDocxFile = f;
-		}
+		rawDocxFiles = appendLimitedFiles(
+			rawDocxFiles,
+			input.files,
+			ORDER_FILE_LIMITS.raw_docx,
+			'Dokumen Mentah'
+		);
 		input.value = '';
 	}
 
 	function handleGuidelineChange(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
-		const f = input.files?.[0];
-		if (f) {
-			guidelineFile = f;
-		}
+		guidelineFiles = appendLimitedFiles(
+			guidelineFiles,
+			input.files,
+			ORDER_FILE_LIMITS.guideline,
+			'Buku Panduan Format'
+		);
+		input.value = '';
+	}
+
+	function handleScannedDocsChange(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		scannedDocFiles = appendLimitedFiles(
+			scannedDocFiles,
+			input.files,
+			ORDER_FILE_LIMITS.scanned_doc,
+			'Scan Dokumen'
+		);
 		input.value = '';
 	}
 
 	function handlePhotosChange(e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
-		const incoming = input.files ? Array.from(input.files) : [];
-		if (incoming.length > 0) {
-			const seen = new Set(photoFiles.map((f) => `${f.name}:${f.size}:${f.lastModified}`));
-			const next = [...photoFiles];
-			for (const file of incoming) {
-				const key = `${file.name}:${file.size}:${file.lastModified}`;
-				if (!seen.has(key)) {
-					seen.add(key);
-					next.push(file);
-				}
-			}
-			photoFiles = next;
-		}
+		photoFiles = appendLimitedFiles(
+			photoFiles,
+			input.files,
+			ORDER_FILE_LIMITS.photo,
+			'Foto Dokumentasi'
+		);
 		input.value = '';
-	}
-
-	function removePhotoAt(idx: number) {
-		photoFiles = photoFiles.filter((_, i) => i !== idx);
 	}
 
 	async function handleSubmit(e: SubmitEvent) {
 		e.preventDefault();
 		if (!clientName.trim() || !clientWa.trim()) {
 			toast.error('Nama dan nomor WhatsApp wajib diisi ya.');
+			return;
+		}
+		if (!major.trim() || !institutionName.trim()) {
+			toast.error('Jurusan/Program Studi dan Nama Instansi/Kampus/Sekolah wajib diisi ya.');
 			return;
 		}
 		const deadlineIso = fromLocalDatetimeInputValue(deadlineLocal);
@@ -121,13 +192,22 @@
 			const fd = new FormData();
 			fd.set('client_name', clientName.trim());
 			fd.set('client_wa', clientWa.trim());
+			fd.set('major', major.trim());
+			fd.set('institution_name', institutionName.trim());
 			fd.set('report_type', reportType);
 			fd.set('package_type', packageType);
 			fd.set('deadline_at', deadlineIso);
 			fd.set('raw_notes', rawNotes.trim());
 			fd.set('guideline_text', guidelineText.trim());
-			if (rawDocxFile) fd.append('raw_docx', rawDocxFile);
-			if (guidelineFile) fd.append('guideline', guidelineFile);
+			for (const doc of rawDocxFiles) {
+				fd.append('raw_docx', doc);
+			}
+			for (const guide of guidelineFiles) {
+				fd.append('guideline', guide);
+			}
+			for (const scan of scannedDocFiles) {
+				fd.append('scanned_doc', scan);
+			}
 			for (const photo of photoFiles) {
 				fd.append('photos', photo);
 			}
@@ -173,10 +253,13 @@
 		createdOrder = null;
 		clientName = '';
 		clientWa = '';
+		major = '';
+		institutionName = '';
 		rawNotes = '';
 		guidelineText = '';
-		rawDocxFile = null;
-		guidelineFile = null;
+		rawDocxFiles = [];
+		guidelineFiles = [];
+		scannedDocFiles = [];
 		photoFiles = [];
 		deadlineLocal = defaultDeadlineValue();
 	}
@@ -356,6 +439,21 @@
 
 						<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
 							<div>
+								<label for="order-major" class="block text-xs font-bold mb-1.5" style="color: var(--ink-secondary);">
+									Jurusan / Program Studi *
+								</label>
+								<input id="order-major" type="text" class="archival-input" placeholder="Mis. Teknik Informatika / Akuntansi / TKJ" bind:value={major} required />
+							</div>
+							<div>
+								<label for="order-institution" class="block text-xs font-bold mb-1.5" style="color: var(--ink-secondary);">
+									Nama Instansi / Kampus / Sekolah *
+								</label>
+								<input id="order-institution" type="text" class="archival-input" placeholder="Mis. Universitas Brawijaya / SMK N 1 Bandung / PT Telkom" bind:value={institutionName} required />
+							</div>
+						</div>
+
+						<div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+							<div>
 								<label for="order-type" class="block text-xs font-bold mb-1.5" style="color: var(--ink-secondary);">
 									Jenis Laporan *
 								</label>
@@ -391,7 +489,7 @@
 							>
 								<div class="flex items-center justify-between gap-2">
 									<span class="font-extrabold text-sm" style="color: var(--ink-primary);">Paket Rapi</span>
-									<span class="pill-label pill-cobalt">Rp 65rb+</span>
+									<span class="pill-label pill-cobalt">{formatStartingBadge(publicPricing.paket_rapi_base_idr)}</span>
 								</div>
 								<p class="text-xs mt-1.5 leading-relaxed" style="color: var(--ink-muted);">
 									Naskah sudah ada. Kita bantu formatin margin, font, Heading, Daftar Isi otomatis, &amp; nomor halaman Romawi/Angka.
@@ -408,7 +506,7 @@
 							>
 								<div class="flex items-center justify-between gap-2">
 									<span class="font-extrabold text-sm" style="color: var(--ink-primary);">Paket Lengkap</span>
-									<span class="rounded-full bg-[#FEF08A] text-[#0F172A] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.06em]">Rp 145rb+</span>
+									<span class="rounded-full bg-[#FEF08A] text-[#0F172A] px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-[0.06em]">{formatStartingBadge(publicPricing.paket_lengkap_base_idr)}</span>
 								</div>
 								<p class="text-xs mt-1.5 leading-relaxed" style="color: var(--ink-muted);">
 									Punya catatan mentah/logbook aja? Kita bantu susun struktur laporan dari datamu (tanpa mengarang fakta) + format Word rapi.
@@ -449,82 +547,124 @@
 						</div>
 
 						<div class="space-y-3">
-							<!-- Domain 1: Dokumen Mentah -->
+							<!-- Domain 1: Dokumen Mentah (max 3) -->
 							<div class="rounded-xl border p-3.5 space-y-2" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
 								<div class="flex flex-wrap items-center justify-between gap-2">
 									<div class="flex items-center gap-2 text-xs font-bold" style="color: var(--ink-primary);">
 										<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-[#2563EB]/12 text-[#2563EB]">
 											<FileText class="h-3.5 w-3.5" />
 										</span>
-										<span>Dokumen Mentah</span>
+										<span>Dokumen Mentah ({rawDocxFiles.length}/{ORDER_FILE_LIMITS.raw_docx})</span>
 										<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--ink-muted);">
 											.docx / .txt / .md
 										</span>
 									</div>
-									<label class="btn-ghost text-[11px] py-1 px-2.5 cursor-pointer">
+									<label class="btn-ghost text-[11px] py-1 px-2.5 {rawDocxFiles.length >= ORDER_FILE_LIMITS.raw_docx ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
 										<Upload class="h-3 w-3" />
-										{rawDocxFile ? 'Ganti File' : 'Pilih File'}
-										<input type="file" accept=".docx,.txt,.md" class="hidden" onchange={handleDocxChange} />
+										{rawDocxFiles.length >= ORDER_FILE_LIMITS.raw_docx ? 'Maks Tercapai' : 'Pilih File'}
+										<input type="file" accept=".docx,.txt,.md" multiple disabled={rawDocxFiles.length >= ORDER_FILE_LIMITS.raw_docx} class="hidden" onchange={handleDocxChange} />
 									</label>
 								</div>
-								{#if rawDocxFile}
-									<div class="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs" style="border-color: var(--border-hairline); background-color: var(--bg-surface);">
-										<span class="font-semibold truncate" style="color: var(--ink-primary);">{rawDocxFile.name}</span>
-										<button type="button" onclick={() => (rawDocxFile = null)} class="p-0.5 rounded hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus dokumen mentah">
-											<X class="h-3.5 w-3.5" />
-										</button>
+								{#if rawDocxFiles.length > 0}
+									<div class="flex flex-wrap gap-1.5">
+										{#each rawDocxFiles as doc, idx (`doc-${doc.name}-${doc.size}-${doc.lastModified}`)}
+											<span class="inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold max-w-full" style="border-color: var(--border-hairline); background-color: var(--bg-surface); color: var(--ink-primary);">
+												<span class="truncate max-w-[180px]">{doc.name}</span>
+												<button type="button" onclick={() => (rawDocxFiles = rawDocxFiles.filter((_, i) => i !== idx))} class="hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus {doc.name}">
+													<X class="h-3 w-3" />
+												</button>
+											</span>
+										{/each}
 									</div>
 								{:else}
-									<p class="text-[11px]" style="color: var(--ink-muted);">Opsional — unggah draft Word atau file teks laporan yang sudah ada.</p>
+									<p class="text-[11px]" style="color: var(--ink-muted);">Opsional (maks {ORDER_FILE_LIMITS.raw_docx} file) — draft Word atau file teks laporan yang sudah ada.</p>
 								{/if}
 							</div>
 
-							<!-- Domain 2: Buku Panduan Format -->
+							<!-- Domain 2: Buku Panduan Format (max 3) -->
 							<div class="rounded-xl border p-3.5 space-y-2" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
 								<div class="flex flex-wrap items-center justify-between gap-2">
 									<div class="flex items-center gap-2 text-xs font-bold" style="color: var(--ink-primary);">
 										<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-amber-500/15 text-amber-700 dark:text-amber-300">
 											<BookOpen class="h-3.5 w-3.5" />
 										</span>
-										<span>Buku Panduan Format</span>
+										<span>Buku Panduan Format ({guidelineFiles.length}/{ORDER_FILE_LIMITS.guideline})</span>
 										<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--ink-muted);">
 											.pdf / .docx / .txt / gambar
 										</span>
 									</div>
-									<label class="btn-ghost text-[11px] py-1 px-2.5 cursor-pointer">
+									<label class="btn-ghost text-[11px] py-1 px-2.5 {guidelineFiles.length >= ORDER_FILE_LIMITS.guideline ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
 										<Upload class="h-3 w-3" />
-										{guidelineFile ? 'Ganti File' : 'Pilih Panduan'}
-										<input type="file" accept=".pdf,.docx,.txt,.md,image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.jfif" class="hidden" onchange={handleGuidelineChange} />
+										{guidelineFiles.length >= ORDER_FILE_LIMITS.guideline ? 'Maks Tercapai' : 'Pilih Panduan'}
+										<input type="file" accept=".pdf,.docx,.txt,.md,image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.jfif" multiple disabled={guidelineFiles.length >= ORDER_FILE_LIMITS.guideline} class="hidden" onchange={handleGuidelineChange} />
 									</label>
 								</div>
-								{#if guidelineFile}
-									<div class="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs" style="border-color: var(--border-hairline); background-color: var(--bg-surface);">
-										<span class="font-semibold truncate" style="color: var(--ink-primary);">{guidelineFile.name}</span>
-										<button type="button" onclick={() => (guidelineFile = null)} class="p-0.5 rounded hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus buku panduan">
-											<X class="h-3.5 w-3.5" />
-										</button>
+								{#if guidelineFiles.length > 0}
+									<div class="flex flex-wrap gap-1.5">
+										{#each guidelineFiles as guide, idx (`guide-${guide.name}-${guide.size}-${guide.lastModified}`)}
+											<span class="inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold max-w-full" style="border-color: var(--border-hairline); background-color: var(--bg-surface); color: var(--ink-primary);">
+												<span class="truncate max-w-[180px]">{guide.name}</span>
+												<button type="button" onclick={() => (guidelineFiles = guidelineFiles.filter((_, i) => i !== idx))} class="hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus {guide.name}">
+													<X class="h-3 w-3" />
+												</button>
+											</span>
+										{/each}
 									</div>
 								{:else}
-									<p class="text-[11px]" style="color: var(--ink-muted);">Opsional — PDF, Word, atau foto lembar ketentuan margin/font dari kampus/sekolah.</p>
+									<p class="text-[11px]" style="color: var(--ink-muted);">Opsional (maks {ORDER_FILE_LIMITS.guideline} file) — PDF, Word, atau foto ketentuan margin/font dari kampus/sekolah.</p>
 								{/if}
 							</div>
 
-							<!-- Domain 3: Foto Kegiatan -->
+							<!-- Domain 3: Scan Dokumen (max 15) -->
+							<div class="rounded-xl border p-3.5 space-y-2" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+								<div class="flex flex-wrap items-center justify-between gap-2">
+									<div class="flex items-center gap-2 text-xs font-bold" style="color: var(--ink-primary);">
+										<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-sky-500/15 text-sky-700 dark:text-sky-300">
+											<FileScan class="h-3.5 w-3.5" />
+										</span>
+										<span>Scan Dokumen ({scannedDocFiles.length}/{ORDER_FILE_LIMITS.scanned_doc})</span>
+										<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--ink-muted);">
+											.pdf / gambar hasil scan
+										</span>
+									</div>
+									<label class="btn-ghost text-[11px] py-1 px-2.5 {scannedDocFiles.length >= ORDER_FILE_LIMITS.scanned_doc ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
+										<Upload class="h-3 w-3" />
+										{scannedDocFiles.length >= ORDER_FILE_LIMITS.scanned_doc ? 'Maks Tercapai' : 'Tambah Scan'}
+										<input type="file" accept=".pdf,application/pdf,image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.jfif,.gif,.bmp,.avif" multiple disabled={scannedDocFiles.length >= ORDER_FILE_LIMITS.scanned_doc} class="hidden" onchange={handleScannedDocsChange} />
+									</label>
+								</div>
+								{#if scannedDocFiles.length > 0}
+									<div class="flex flex-wrap gap-1.5">
+										{#each scannedDocFiles as sf, idx (`scan-${sf.name}-${sf.size}-${sf.lastModified}`)}
+											<span class="inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold max-w-full" style="border-color: var(--border-hairline); background-color: var(--bg-surface); color: var(--ink-primary);">
+												<span class="truncate max-w-[180px]">{sf.name}</span>
+												<button type="button" onclick={() => (scannedDocFiles = scannedDocFiles.filter((_, i) => i !== idx))} class="hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus {sf.name}">
+													<X class="h-3 w-3" />
+												</button>
+											</span>
+										{/each}
+									</div>
+								{:else}
+									<p class="text-[11px]" style="color: var(--ink-muted);">Opsional (maks {ORDER_FILE_LIMITS.scanned_doc} file) — logbook tulis tangan, lembar pengesahan, surat, atau nota hasil scan.</p>
+								{/if}
+							</div>
+
+							<!-- Domain 4: Foto Dokumentasi (max 10) -->
 							<div class="rounded-xl border p-3.5 space-y-2" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
 								<div class="flex flex-wrap items-center justify-between gap-2">
 									<div class="flex items-center gap-2 text-xs font-bold" style="color: var(--ink-primary);">
 										<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-emerald-500/15 text-emerald-700 dark:text-emerald-300">
 											<ImageIcon class="h-3.5 w-3.5" />
 										</span>
-										<span>Foto Kegiatan ({photoFiles.length})</span>
+										<span>Foto Dokumentasi ({photoFiles.length}/{ORDER_FILE_LIMITS.photo})</span>
 										<span class="text-[10px] font-semibold px-1.5 py-0.5 rounded" style="background-color: var(--bg-subtle); color: var(--ink-muted);">
 											.png / .jpg / .webp / .jfif / .gif
 										</span>
 									</div>
-									<label class="btn-ghost text-[11px] py-1 px-2.5 cursor-pointer">
+									<label class="btn-ghost text-[11px] py-1 px-2.5 {photoFiles.length >= ORDER_FILE_LIMITS.photo ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
 										<Upload class="h-3 w-3" />
-										Tambah Foto
-										<input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.jfif,.gif,.bmp,.avif" multiple class="hidden" onchange={handlePhotosChange} />
+										{photoFiles.length >= ORDER_FILE_LIMITS.photo ? 'Maks Tercapai' : 'Tambah Foto'}
+										<input type="file" accept="image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.jfif,.gif,.bmp,.avif" multiple disabled={photoFiles.length >= ORDER_FILE_LIMITS.photo} class="hidden" onchange={handlePhotosChange} />
 									</label>
 								</div>
 								{#if photoFiles.length > 0}
@@ -532,14 +672,14 @@
 										{#each photoFiles as pf, idx (`${pf.name}-${pf.size}-${pf.lastModified}`)}
 											<span class="inline-flex items-center gap-1.5 rounded-lg border px-2 py-1 text-[11px] font-semibold max-w-full" style="border-color: var(--border-hairline); background-color: var(--bg-surface); color: var(--ink-primary);">
 												<span class="truncate max-w-[180px]">{pf.name}</span>
-												<button type="button" onclick={() => removePhotoAt(idx)} class="hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus {pf.name}">
+												<button type="button" onclick={() => (photoFiles = photoFiles.filter((_, i) => i !== idx))} class="hover:opacity-75 cursor-pointer shrink-0" style="color: var(--ink-muted);" aria-label="Hapus {pf.name}">
 													<X class="h-3 w-3" />
 												</button>
 											</span>
 										{/each}
 									</div>
 								{:else}
-									<p class="text-[11px]" style="color: var(--ink-muted);">Opsional — bisa pilih beberapa kali, foto tidak akan tertimpa.</p>
+									<p class="text-[11px]" style="color: var(--ink-muted);">Opsional (maks {ORDER_FILE_LIMITS.photo} file) — bisa pilih beberapa kali, foto tidak akan tertimpa.</p>
 								{/if}
 							</div>
 						</div>

@@ -2,10 +2,13 @@ import { PUBLIC_API_BASE_URL } from '$app/env/public';
 import type {
 	ApiKey,
 	ApiScope,
+	ApplyScoutToOrderResponse,
 	CarouselDetail,
 	CarouselListResponse,
+	CompanyScrapeRequest,
 	CreateApiKeyResponse,
 	CreateResearchIdeaPayload,
+	CreateScoutRequestPayload,
 	InstagramConfigSummary,
 	InstagramConnection,
 	InstagramPreflightResponse,
@@ -19,15 +22,21 @@ import type {
 	MeResponse,
 	OrderDetail,
 	OrderListResponse,
+	OrderPricingConfigResponse,
+	OrderScoutRequestPayload,
 	OrderStatsResponse,
 	PermissionListResponse,
 	PermissionRequest,
 	PublicOrderCreateResponse,
 	PublicOrderStatusResponse,
+	PublicPricingResponse,
 	ResearchIdea,
 	ResearchListResponse,
+	ScoutRequestListResponse,
+	ScoutStatsResponse,
 	StartInstagramOAuthResponse,
 	StatsResponse,
+	SubmitScoutResultPayload,
 	TelegramDetectChatsResponse,
 	TelegramStatusResponse,
 	TelegramTestResponse,
@@ -35,6 +44,7 @@ import type {
 	UpdateCarouselPayload,
 	UpdateInstagramConfigPayload,
 	UpdateOrderPayload,
+	UpdateOrderPricingConfigPayload,
 	UpdateResearchIdeaPayload,
 	UpdateTelegramConfigPayload,
 	WorkplaceNote,
@@ -307,6 +317,9 @@ export const api = {
 		}),
 
 	// ---------- Public Client Intake ----------
+	publicOrderPricing: () =>
+		request<PublicPricingResponse>('/api/v1/public/pricing', { method: 'GET' }, false),
+
 	publicCreateOrder: (formData: FormData) =>
 		request<PublicOrderCreateResponse>(
 			'/api/v1/public/orders',
@@ -329,6 +342,14 @@ export const api = {
 
 	// ---------- Orders & Document Production ----------
 	ordersStats: () => request<OrderStatsResponse>('/api/v1/orders/stats'),
+
+	getOrderPricingConfig: () => request<OrderPricingConfigResponse>('/api/v1/orders/pricing-config'),
+
+	updateOrderPricingConfig: (payload: UpdateOrderPricingConfigPayload) =>
+		request<OrderPricingConfigResponse>('/api/v1/orders/pricing-config', {
+			method: 'PUT',
+			body: JSON.stringify(payload)
+		}),
 
 	listOrders: (
 		params: {
@@ -730,5 +751,59 @@ export const api = {
 		request<TelegramTestResponse>('/api/v1/integrations/telegram/test', {
 			method: 'POST',
 			body: JSON.stringify(payload)
+		}),
+
+	// ---------- Divisi Scout (Company Intel & Scraper) ----------
+	scoutStats: () => request<ScoutStatsResponse>('/api/v1/scout/stats'),
+
+	listScoutRequests: (
+		params: { status?: string; order_id?: string; q?: string; limit?: number; offset?: number } = {}
+	) => {
+		const sp = new URLSearchParams();
+		if (params.status) sp.set('status', params.status);
+		if (params.order_id) sp.set('order_id', params.order_id);
+		if (params.q) sp.set('q', params.q);
+		if (params.limit !== undefined) sp.set('limit', String(params.limit));
+		if (params.offset !== undefined) sp.set('offset', String(params.offset));
+		const qs = sp.toString();
+		return request<ScoutRequestListResponse>(`/api/v1/scout/requests${qs ? `?${qs}` : ''}`);
+	},
+
+	getScoutRequest: (id: string) => request<CompanyScrapeRequest>(`/api/v1/scout/requests/${id}`),
+
+	createScoutRequest: (payload: CreateScoutRequestPayload) =>
+		request<CompanyScrapeRequest>('/api/v1/scout/requests', {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		}),
+
+	requestOrderCompanyScout: (orderId: string, payload: OrderScoutRequestPayload) =>
+		request<CompanyScrapeRequest>(`/api/v1/orders/${orderId}/scout-company`, {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		}),
+
+	listOrderScoutRequests: (orderId: string) =>
+		request<ScoutRequestListResponse>(`/api/v1/orders/${orderId}/scout-requests`),
+
+	runScoutRequest: (id: string) =>
+		request<CompanyScrapeRequest>(`/api/v1/scout/requests/${id}/run`, {
+			method: 'POST'
+		}),
+
+	submitScoutResult: (id: string, payload: SubmitScoutResultPayload) =>
+		request<CompanyScrapeRequest>(`/api/v1/scout/requests/${id}/submit`, {
+			method: 'POST',
+			body: JSON.stringify(payload)
+		}),
+
+	applyScoutToOrder: (id: string) =>
+		request<ApplyScoutToOrderResponse>(`/api/v1/scout/requests/${id}/apply-to-order`, {
+			method: 'POST'
+		}),
+
+	deleteScoutRequest: (id: string) =>
+		request<void>(`/api/v1/scout/requests/${id}`, {
+			method: 'DELETE'
 		})
 };

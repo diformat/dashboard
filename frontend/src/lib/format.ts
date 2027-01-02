@@ -240,7 +240,14 @@ export function toWaLink(rawPhone: string, message?: string): string {
 	return `${base}?text=${encoded}`;
 }
 
-export type DivisionId = 'workers' | 'qa' | 'designer' | 'researcher' | 'marketing';
+export const ORDER_FILE_LIMITS = {
+	scanned_doc: 15,
+	photo: 10,
+	raw_docx: 3,
+	guideline: 3
+} as const;
+
+export type DivisionId = 'workers' | 'qa' | 'scout' | 'designer' | 'researcher' | 'marketing';
 
 export interface DivisionMeta {
 	id: DivisionId;
@@ -274,6 +281,16 @@ export const DIVISION_META: Record<DivisionId, DivisionMeta> = {
 		badgeText: '#0D9488',
 		badgeBorder: 'rgba(13, 148, 136, 0.30)'
 	},
+	scout: {
+		id: 'scout',
+		name: 'Scout',
+		label: 'Divisi Scout',
+		href: '/scout',
+		roleDesc: 'Scrape & riset profil perusahaan/instansi atas request Workers',
+		badgeBg: 'rgba(2, 132, 199, 0.12)',
+		badgeText: '#0284C7',
+		badgeBorder: 'rgba(2, 132, 199, 0.30)'
+	},
 	designer: {
 		id: 'designer',
 		name: 'Designer',
@@ -305,6 +322,53 @@ export const DIVISION_META: Record<DivisionId, DivisionMeta> = {
 		badgeBorder: 'rgba(217, 119, 6, 0.30)'
 	}
 };
+
+export const SCOUT_STATUS_META: Record<
+	string,
+	{ label: string; bg: string; text: string; border: string }
+> = {
+	pending: {
+		label: 'Menunggu',
+		bg: 'rgba(254, 240, 138, 0.45)',
+		text: '#854D0E',
+		border: 'rgba(234, 179, 8, 0.45)'
+	},
+	in_progress: {
+		label: 'Sedang Scrape',
+		bg: 'rgba(2, 132, 199, 0.14)',
+		text: '#0284C7',
+		border: 'rgba(2, 132, 199, 0.35)'
+	},
+	completed: {
+		label: 'Selesai',
+		bg: 'rgba(16, 185, 129, 0.14)',
+		text: '#059669',
+		border: 'rgba(16, 185, 129, 0.35)'
+	},
+	failed: {
+		label: 'Gagal',
+		bg: 'var(--danger-soft)',
+		text: 'var(--danger)',
+		border: 'var(--danger-border)'
+	}
+};
+
+export function inferCompanyNameFromNotes(text: string): string {
+	const pattern =
+		/\b((?:PT\.?|CV\.?|UD\.?|PD\.?|Perum|RSUD|RS|Dinas|Kantor|Bank|Koperasi|Yayasan|Balai|Puskesmas|Politeknik|Universitas|SMK|SMA|Kelurahan|Kecamatan|Desa|Bengkel|Klinik|Hotel)\s+[A-Za-z0-9][A-Za-z0-9\s&'/-]{2,65})/i;
+	for (const line of text.split('\n')) {
+		const m = line.match(pattern);
+		if (m && m[1]) {
+			let candidate = m[1].split(/[,.;(]/)[0].trim();
+			candidate = candidate
+				.replace(/\s+(?:selama|pada|dari|di|tanggal|dengan|yang)\b.*$/i, '')
+				.replace(/:$/, '')
+				.trim();
+			if (candidate.length >= 5) return candidate.slice(0, 80);
+		}
+	}
+	return '';
+}
 
 export function getDivisionForGate(gateType: string): DivisionId {
 	if (gateType === 'order_qa') return 'qa';

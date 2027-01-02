@@ -16,10 +16,10 @@ use uuid::Uuid;
 use crate::{
     agents::{
         collect_outline_confirmation_items, collect_qa_confirmation_items,
-        compose_confirmation_checklist_wa, compute_order_followup_missing,
-        permission_payload_for_quote, reconcile_wa_reply_draft, run_agent1_guideline_and_quote,
-        run_agent2_draft_sections, run_agent2_outline, run_agent3_qa_review,
-        run_flywheel_anonymizer, OrderAgentInput, WaDraftContext,
+        compose_confirmation_checklist_wa, compose_wa_reply_draft_from_ctx,
+        compute_order_followup_missing, permission_payload_for_quote, reconcile_wa_reply_draft,
+        run_agent1_guideline_and_quote, run_agent2_draft_sections, run_agent2_outline,
+        run_agent3_qa_review, run_flywheel_anonymizer, OrderAgentInput, WaDraftContext,
     },
     auth::Principal,
     db::record_order_activity,
@@ -28,13 +28,15 @@ use crate::{
     media::{sanitize_filename, validate_image_bytes},
     models::{
         ApiScope, DraftChapter, ExtractedGuideline, ListOrdersQuery, OrderActivityDto,
-        OrderDetailDto, OrderDto, OrderFileDto, OrderListResponse, OrderRevisionDto,
-        OrderRevisionFileMeta, OrderRevisionPreviewFile, OrderStatsResponse, OrderStatus,
-        OrderStatusCounts, OutlineChapter, PackageType, PermissionGateType, PermissionStatus,
+        OrderDetailDto, OrderDto, OrderFileDto, OrderListResponse, OrderPricingConfig,
+        OrderPricingConfigResponse, OrderRevisionDto, OrderRevisionFileMeta,
+        OrderRevisionPreviewFile, OrderStatsResponse, OrderStatus, OrderStatusCounts,
+        OutlineChapter, PackageType, PermissionGateType, PermissionStatus,
         PublicOrderCreateResponse, PublicOrderReadRequest, PublicOrderStatusQuery,
-        PublicOrderStatusResponse, QaReport, QuoteEstimate, ReportType, ResearchIdeaDto,
-        TransitionOrderStateRequest, UpdateOrderRequest, UploadOrderDocxResponse,
-        UploadQaPreviewsResponse, WorkerStageSubmitRequest,
+        PublicOrderStatusResponse, PublicPricingResponse, QaReport, QuoteEstimate, ReportType,
+        ResearchIdeaDto, TransitionOrderStateRequest, UpdateOrderPricingConfigRequest,
+        UpdateOrderRequest, UploadOrderDocxResponse, UploadQaPreviewsResponse,
+        WorkerStageSubmitRequest,
     },
     routes::{
         permissions::{
@@ -47,7 +49,31 @@ use crate::{
 };
 
 const MAX_ORDER_FILE_BYTES: usize = 15 * 1024 * 1024;
-const MAX_ORDER_FILES: usize = 15;
+const MAX_ORDER_SCANNED_DOCS: usize = 15;
+const MAX_ORDER_PHOTOS: usize = 10;
+const MAX_ORDER_RAW_DOCS: usize = 3;
+const MAX_ORDER_GUIDELINES: usize = 3;
+const MAX_ORDER_META_CHARS: usize = 160;
+
+fn max_files_for_kind(kind: &str) -> usize {
+    match kind {
+        "scanned_doc" => MAX_ORDER_SCANNED_DOCS,
+        "photo" => MAX_ORDER_PHOTOS,
+        "raw_docx" => MAX_ORDER_RAW_DOCS,
+        "guideline" => MAX_ORDER_GUIDELINES,
+        _ => 3,
+    }
+}
+
+fn kind_display_label(kind: &str) -> &'static str {
+    match kind {
+        "scanned_doc" => "Scan Dokumen",
+        "photo" => "Foto Dokumentasi",
+        "raw_docx" => "Dokumen Mentah",
+        "guideline" => "Buku Panduan",
+        _ => "File Lainnya",
+    }
+}
 
 #[derive(Clone, sqlx::FromRow)]
 struct OrderRow {
@@ -55,6 +81,8 @@ struct OrderRow {
     order_code: String,
     client_name: String,
     client_wa: String,
+    major: String,
+    institution_name: String,
     report_type: String,
     package_type: String,
     deadline_at: String,
@@ -432,6 +460,8 @@ fn order_row_to_dto(row: OrderRow, files: Vec<OrderFileDto>) -> OrderDto {
         order_code: row.order_code,
         client_name: row.client_name,
         client_wa: row.client_wa,
+        major: row.major,
+        institution_name: row.institution_name,
         report_type: ReportType::from_db(&row.report_type),
         package_type: PackageType::from_db(&row.package_type),
         deadline_at: row.deadline_at,
@@ -561,6 +591,10 @@ fn validate_order_upload(
 
     let allowed = match kind {
         "raw_docx" => matches!(raw_ext.as_str(), "docx" | "txt" | "md"),
+        "scanned_doc" => matches!(
+            raw_ext.as_str(),
+            "pdf" | "png" | "jpg" | "jpeg" | "jfif" | "webp" | "gif" | "bmp" | "avif"
+        ),
         "guideline" => matches!(
             raw_ext.as_str(),
             "pdf"
@@ -580,7 +614,7 @@ fn validate_order_upload(
     };
 
     if !allowed {
-        if kind == "guideline" {
+        if matches!(kind, "guideline" | "scanned_doc") {
             if let Some((mime, ext)) = sniff_order_image_bytes(bytes) {
                 return Ok((mime.to_string(), ext.to_string()));
             }
@@ -659,7 +693,7 @@ async fn fetch_order_files_map(
 
 async fn fetch_order_row(state: &AppState, id: &str) -> Result<OrderRow, AppError> {
     sqlx::query_as(
-        "SELECT id, order_code, client_name, client_wa, report_type, package_type, deadline_at, \
+        "SELECT id, order_code, client_name, client_wa, major, institution_name, report_type, package_type, deadline_at, \
          status, raw_notes, guideline_text, raw_docx_extracted_text, extracted_guideline_json, \
          quote_estimate_json, wa_reply_draft, outline_json, draft_sections_json, \
          generated_docx_key, generated_docx_filename, generated_docx_size_bytes, qa_report_json, \
@@ -735,6 +769,8 @@ async fn fetch_order_detail(state: &AppState, id: &str) -> Result<OrderDetailDto
         .collect();
     let order = order_row_to_dto(row, files);
     let followup_missing = compute_order_followup_missing(&order, &revisions);
+    let scout_requests =
+        crate::routes::scout::fetch_order_scout_requests_internal(&state.pool, id).await?;
 
     Ok(OrderDetailDto {
         order,
@@ -742,32 +778,39 @@ async fn fetch_order_detail(state: &AppState, id: &str) -> Result<OrderDetailDto
         pending_permissions,
         revisions,
         followup_missing,
+        scout_requests,
     })
 }
 
-async fn parse_order_multipart(
-    mut multipart: Multipart,
-) -> Result<
-    (
-        String,
-        String,
-        ReportType,
-        PackageType,
-        String,
-        String,
-        String,
-        Vec<PendingOrderFile>,
-    ),
-    AppError,
-> {
+struct ParsedOrderMultipart {
+    client_name: String,
+    client_wa: String,
+    major: String,
+    institution_name: String,
+    report_type: ReportType,
+    package_type: PackageType,
+    deadline_at: String,
+    raw_notes: String,
+    guideline_text: String,
+    files: Vec<PendingOrderFile>,
+}
+
+fn sanitize_order_meta(raw: &str) -> String {
+    raw.trim().chars().take(MAX_ORDER_META_CHARS).collect()
+}
+
+async fn parse_order_multipart(mut multipart: Multipart) -> Result<ParsedOrderMultipart, AppError> {
     let mut client_name = String::new();
     let mut client_wa = String::new();
+    let mut major = String::new();
+    let mut institution_name = String::new();
     let mut report_type = ReportType::Pkl;
     let mut package_type = PackageType::PaketLengkap;
     let mut deadline_raw = String::new();
     let mut raw_notes = String::new();
     let mut guideline_text = String::new();
     let mut files: Vec<PendingOrderFile> = Vec::new();
+    let mut kind_counts: HashMap<&'static str, usize> = HashMap::new();
 
     while let Some(field) = multipart
         .next_field()
@@ -778,6 +821,10 @@ async fn parse_order_multipart(
         match name.as_str() {
             "client_name" => client_name = field.text().await.map_err(bad_mp)?,
             "client_wa" => client_wa = field.text().await.map_err(bad_mp)?,
+            "major" | "jurusan" | "prodi" => major = field.text().await.map_err(bad_mp)?,
+            "institution_name" | "instansi" | "nama_instansi" => {
+                institution_name = field.text().await.map_err(bad_mp)?
+            }
             "report_type" => {
                 let v = field.text().await.map_err(bad_mp)?;
                 report_type = ReportType::parse(&v)
@@ -791,15 +838,15 @@ async fn parse_order_multipart(
             "deadline_at" | "deadline" => deadline_raw = field.text().await.map_err(bad_mp)?,
             "raw_notes" | "notes" => raw_notes = field.text().await.map_err(bad_mp)?,
             "guideline_text" => guideline_text = field.text().await.map_err(bad_mp)?,
-            "raw_docx" | "guideline_file" | "guideline" | "photos" | "photo" => {
-                if files.len() >= MAX_ORDER_FILES {
-                    return Err(AppError::BadRequest(format!(
-                        "Maximum {MAX_ORDER_FILES} files per order"
-                    )));
-                }
-                let kind = match name.as_str() {
-                    "raw_docx" => "raw_docx",
+            "raw_docx" | "raw_docs" | "guideline_file" | "guideline" | "guidelines"
+            | "scanned_doc" | "scanned_docs" | "scan_doc" | "scan_docs" | "scans" | "photos"
+            | "photo" => {
+                let kind: &'static str = match name.as_str() {
+                    "raw_docx" | "raw_docs" => "raw_docx",
                     "photos" | "photo" => "photo",
+                    "scanned_doc" | "scanned_docs" | "scan_doc" | "scan_docs" | "scans" => {
+                        "scanned_doc"
+                    }
                     _ => "guideline",
                 };
                 let filename = sanitize_filename(field.file_name(), "upload.bin");
@@ -811,7 +858,16 @@ async fn parse_order_multipart(
                 if bytes.is_empty() {
                     continue;
                 }
+                let limit = max_files_for_kind(kind);
+                let current_count = *kind_counts.get(kind).unwrap_or(&0);
+                if current_count >= limit {
+                    return Err(AppError::BadRequest(format!(
+                        "Maksimal {limit} file untuk kategori {} per order.",
+                        kind_display_label(kind)
+                    )));
+                }
                 let (mime_type, ext) = validate_order_upload(&filename, &bytes, kind)?;
+                kind_counts.insert(kind, current_count + 1);
                 files.push(PendingOrderFile {
                     file_kind: kind.to_string(),
                     filename,
@@ -826,6 +882,8 @@ async fn parse_order_multipart(
 
     let client_name = client_name.trim().to_string();
     let client_wa = client_wa.trim().to_string();
+    let major = sanitize_order_meta(&major);
+    let institution_name = sanitize_order_meta(&institution_name);
     if client_name.is_empty() {
         return Err(AppError::BadRequest("Nama klien wajib diisi".to_string()));
     }
@@ -837,16 +895,18 @@ async fn parse_order_multipart(
 
     let deadline_at = normalize_deadline(&deadline_raw)?;
 
-    Ok((
+    Ok(ParsedOrderMultipart {
         client_name,
         client_wa,
+        major,
+        institution_name,
         report_type,
         package_type,
         deadline_at,
         raw_notes,
         guideline_text,
         files,
-    ))
+    })
 }
 
 fn bad_mp(e: axum::extract::multipart::MultipartError) -> AppError {
@@ -860,16 +920,18 @@ async fn create_order_internal(
     actor_id: &str,
     actor_label: &str,
 ) -> Result<OrderDetailDto, AppError> {
-    let (
+    let ParsedOrderMultipart {
         client_name,
         client_wa,
+        major,
+        institution_name,
         report_type,
         package_type,
         deadline_at,
         raw_notes,
         mut guideline_text,
-        pending_files,
-    ) = parse_order_multipart(multipart).await?;
+        files: pending_files,
+    } = parse_order_multipart(multipart).await?;
 
     let order_id = Uuid::now_v7().to_string();
     let order_code = generate_order_code();
@@ -925,6 +987,8 @@ async fn create_order_internal(
         uploaded.push((fid, storage_key, f));
     }
 
+    let pricing = load_order_pricing_config(&state.pool).await?.config;
+
     // Run Agent 1 immediately so Inbox Permission receives quote & extracted guidelines
     let agent1 = run_agent1_guideline_and_quote(
         &state.config,
@@ -932,6 +996,8 @@ async fn create_order_internal(
             order_code: &order_code,
             client_name: &client_name,
             client_wa: &client_wa,
+            major: &major,
+            institution_name: &institution_name,
             report_type,
             package_type,
             deadline_at: &deadline_at,
@@ -942,6 +1008,7 @@ async fn create_order_internal(
             has_raw_docx,
             has_guideline_file,
         },
+        &pricing,
     )
     .await;
 
@@ -951,15 +1018,17 @@ async fn create_order_internal(
 
     let mut tx = state.pool.begin().await?;
     sqlx::query(
-        "INSERT INTO orders (id, order_code, client_name, client_wa, report_type, package_type, \
-         deadline_at, status, raw_notes, guideline_text, raw_docx_extracted_text, \
+        "INSERT INTO orders (id, order_code, client_name, client_wa, major, institution_name, \
+         report_type, package_type, deadline_at, status, raw_notes, guideline_text, raw_docx_extracted_text, \
          extracted_guideline_json, quote_estimate_json, wa_reply_draft, created_by, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, 'intake_pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'intake_pending', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(&order_id)
     .bind(&order_code)
     .bind(&client_name)
     .bind(&client_wa)
+    .bind(&major)
+    .bind(&institution_name)
     .bind(report_type.as_str())
     .bind(package_type.as_str())
     .bind(&deadline_at)
@@ -1177,7 +1246,7 @@ async fn public_read_order_inner(
         })?;
 
     let row: OrderRow = sqlx::query_as(
-        "SELECT id, order_code, client_name, client_wa, report_type, package_type, deadline_at, \
+        "SELECT id, order_code, client_name, client_wa, major, institution_name, report_type, package_type, deadline_at, \
          status, raw_notes, guideline_text, raw_docx_extracted_text, extracted_guideline_json, \
          quote_estimate_json, wa_reply_draft, outline_json, draft_sections_json, \
          generated_docx_key, generated_docx_filename, generated_docx_size_bytes, qa_report_json, \
@@ -1250,6 +1319,288 @@ async fn public_read_order_inner(
         created_at: row.created_at,
         updated_at: row.updated_at,
         completed_at: row.completed_at,
+    }))
+}
+
+#[derive(sqlx::FromRow)]
+struct OrderPricingRow {
+    paket_rapi_base_idr: i64,
+    paket_lengkap_base_idr: i64,
+    base_pages_included: i64,
+    extra_page_step: i64,
+    extra_page_fee_idr: i64,
+    base_chapters_included: i64,
+    extra_chapter_fee_idr: i64,
+    express_max_hours: i64,
+    express_multiplier: f64,
+    priority_max_hours: i64,
+    priority_multiplier: f64,
+    rounding_unit_idr: i64,
+    updated_by: Option<String>,
+    updated_at: String,
+}
+
+pub(crate) async fn load_order_pricing_config(
+    pool: &SqlitePool,
+) -> Result<OrderPricingConfigResponse, AppError> {
+    let row: Option<OrderPricingRow> = sqlx::query_as(
+        "SELECT paket_rapi_base_idr, paket_lengkap_base_idr, base_pages_included, \
+         extra_page_step, extra_page_fee_idr, base_chapters_included, extra_chapter_fee_idr, \
+         express_max_hours, express_multiplier, priority_max_hours, priority_multiplier, \
+         rounding_unit_idr, updated_by, updated_at \
+         FROM order_pricing_settings WHERE id = 1",
+    )
+    .fetch_optional(pool)
+    .await?;
+
+    if let Some(r) = row {
+        Ok(OrderPricingConfigResponse {
+            config: OrderPricingConfig {
+                paket_rapi_base_idr: r.paket_rapi_base_idr,
+                paket_lengkap_base_idr: r.paket_lengkap_base_idr,
+                base_pages_included: r.base_pages_included,
+                extra_page_step: r.extra_page_step,
+                extra_page_fee_idr: r.extra_page_fee_idr,
+                base_chapters_included: r.base_chapters_included,
+                extra_chapter_fee_idr: r.extra_chapter_fee_idr,
+                express_max_hours: r.express_max_hours,
+                express_multiplier: r.express_multiplier,
+                priority_max_hours: r.priority_max_hours,
+                priority_multiplier: r.priority_multiplier,
+                rounding_unit_idr: r.rounding_unit_idr,
+            },
+            is_custom: true,
+            updated_by: r.updated_by,
+            updated_at: Some(r.updated_at),
+        })
+    } else {
+        Ok(OrderPricingConfigResponse {
+            config: OrderPricingConfig::default(),
+            is_custom: false,
+            updated_by: None,
+            updated_at: None,
+        })
+    }
+}
+
+fn validate_pricing_config(cfg: &OrderPricingConfig) -> Result<(), AppError> {
+    let check_idr = |name: &str, v: i64| -> Result<(), AppError> {
+        if !(0..=100_000_000).contains(&v) {
+            return Err(AppError::BadRequest(format!(
+                "Nilai '{name}' harus di antara 0 sampai 100.000.000 IDR"
+            )));
+        }
+        Ok(())
+    };
+    check_idr("paket_rapi_base_idr", cfg.paket_rapi_base_idr)?;
+    check_idr("paket_lengkap_base_idr", cfg.paket_lengkap_base_idr)?;
+    check_idr("extra_page_fee_idr", cfg.extra_page_fee_idr)?;
+    check_idr("extra_chapter_fee_idr", cfg.extra_chapter_fee_idr)?;
+
+    if !(1..=500).contains(&cfg.base_pages_included) {
+        return Err(AppError::BadRequest(
+            "Nilai 'base_pages_included' harus di antara 1 sampai 500".to_string(),
+        ));
+    }
+    if !(1..=200).contains(&cfg.extra_page_step) {
+        return Err(AppError::BadRequest(
+            "Nilai 'extra_page_step' harus di antara 1 sampai 200".to_string(),
+        ));
+    }
+    if !(1..=30).contains(&cfg.base_chapters_included) {
+        return Err(AppError::BadRequest(
+            "Nilai 'base_chapters_included' harus di antara 1 sampai 30".to_string(),
+        ));
+    }
+    if !(1..=720).contains(&cfg.express_max_hours) {
+        return Err(AppError::BadRequest(
+            "Nilai 'express_max_hours' harus di antara 1 sampai 720 jam".to_string(),
+        ));
+    }
+    if !(cfg.express_max_hours..=2160).contains(&cfg.priority_max_hours) {
+        return Err(AppError::BadRequest(
+            "Nilai 'priority_max_hours' harus >= 'express_max_hours' dan <= 2160 jam".to_string(),
+        ));
+    }
+    if !cfg.express_multiplier.is_finite() || !(0.0..=5.0).contains(&cfg.express_multiplier) {
+        return Err(AppError::BadRequest(
+            "Nilai 'express_multiplier' harus di antara 0.0 sampai 5.0".to_string(),
+        ));
+    }
+    if !cfg.priority_multiplier.is_finite() || !(0.0..=5.0).contains(&cfg.priority_multiplier) {
+        return Err(AppError::BadRequest(
+            "Nilai 'priority_multiplier' harus di antara 0.0 sampai 5.0".to_string(),
+        ));
+    }
+    if !(1..=100_000).contains(&cfg.rounding_unit_idr) {
+        return Err(AppError::BadRequest(
+            "Nilai 'rounding_unit_idr' harus di antara 1 sampai 100.000".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/public/pricing",
+    tag = "Public Intake",
+    responses(
+        (status = 200, description = "Current public starting price configuration", body = PublicPricingResponse)
+    )
+)]
+pub async fn public_order_pricing(
+    State(state): State<AppState>,
+) -> Result<Json<PublicPricingResponse>, AppError> {
+    let loaded = load_order_pricing_config(&state.pool).await?;
+    let c = loaded.config;
+    Ok(Json(PublicPricingResponse {
+        paket_rapi_base_idr: c.paket_rapi_base_idr,
+        paket_lengkap_base_idr: c.paket_lengkap_base_idr,
+        base_pages_included: c.base_pages_included,
+        extra_page_step: c.extra_page_step,
+        extra_page_fee_idr: c.extra_page_fee_idr,
+        base_chapters_included: c.base_chapters_included,
+        extra_chapter_fee_idr: c.extra_chapter_fee_idr,
+        express_max_hours: c.express_max_hours,
+        express_multiplier: c.express_multiplier,
+        priority_max_hours: c.priority_max_hours,
+        priority_multiplier: c.priority_multiplier,
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/orders/pricing-config",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    responses(
+        (status = 200, description = "Current global order pricing configuration", body = OrderPricingConfigResponse)
+    )
+)]
+pub async fn get_order_pricing_config(
+    State(state): State<AppState>,
+    principal: Principal,
+) -> Result<Json<OrderPricingConfigResponse>, AppError> {
+    principal.require_scope(ApiScope::OrdersRead)?;
+    Ok(Json(load_order_pricing_config(&state.pool).await?))
+}
+
+#[utoipa::path(
+    put,
+    path = "/api/v1/orders/pricing-config",
+    tag = "Orders & Docs",
+    security(("bearer_auth" = [])),
+    request_body = UpdateOrderPricingConfigRequest,
+    responses(
+        (status = 200, description = "Global order pricing configuration updated", body = OrderPricingConfigResponse),
+        (status = 403, description = "Admin only")
+    )
+)]
+pub async fn update_order_pricing_config(
+    State(state): State<AppState>,
+    principal: Principal,
+    Json(payload): Json<UpdateOrderPricingConfigRequest>,
+) -> Result<Json<OrderPricingConfigResponse>, AppError> {
+    principal.require_admin()?;
+    if payload.reset_to_default.unwrap_or(false) {
+        sqlx::query("DELETE FROM order_pricing_settings WHERE id = 1")
+            .execute(&state.pool)
+            .await?;
+        return Ok(Json(OrderPricingConfigResponse {
+            config: OrderPricingConfig::default(),
+            is_custom: false,
+            updated_by: None,
+            updated_at: None,
+        }));
+    }
+
+    let mut cfg = load_order_pricing_config(&state.pool).await?.config;
+    if let Some(v) = payload.paket_rapi_base_idr {
+        cfg.paket_rapi_base_idr = v;
+    }
+    if let Some(v) = payload.paket_lengkap_base_idr {
+        cfg.paket_lengkap_base_idr = v;
+    }
+    if let Some(v) = payload.base_pages_included {
+        cfg.base_pages_included = v;
+    }
+    if let Some(v) = payload.extra_page_step {
+        cfg.extra_page_step = v;
+    }
+    if let Some(v) = payload.extra_page_fee_idr {
+        cfg.extra_page_fee_idr = v;
+    }
+    if let Some(v) = payload.base_chapters_included {
+        cfg.base_chapters_included = v;
+    }
+    if let Some(v) = payload.extra_chapter_fee_idr {
+        cfg.extra_chapter_fee_idr = v;
+    }
+    if let Some(v) = payload.express_max_hours {
+        cfg.express_max_hours = v;
+    }
+    if let Some(v) = payload.express_multiplier {
+        cfg.express_multiplier = v;
+    }
+    if let Some(v) = payload.priority_max_hours {
+        cfg.priority_max_hours = v;
+    }
+    if let Some(v) = payload.priority_multiplier {
+        cfg.priority_multiplier = v;
+    }
+    if let Some(v) = payload.rounding_unit_idr {
+        cfg.rounding_unit_idr = v;
+    }
+
+    validate_pricing_config(&cfg)?;
+
+    let (_, _, actor_label) = principal.actor_tuple();
+    let now = Utc::now().to_rfc3339();
+    sqlx::query(
+        "INSERT INTO order_pricing_settings ( \
+            id, paket_rapi_base_idr, paket_lengkap_base_idr, base_pages_included, \
+            extra_page_step, extra_page_fee_idr, base_chapters_included, extra_chapter_fee_idr, \
+            express_max_hours, express_multiplier, priority_max_hours, priority_multiplier, \
+            rounding_unit_idr, updated_by, updated_at \
+         ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(id) DO UPDATE SET \
+            paket_rapi_base_idr = excluded.paket_rapi_base_idr, \
+            paket_lengkap_base_idr = excluded.paket_lengkap_base_idr, \
+            base_pages_included = excluded.base_pages_included, \
+            extra_page_step = excluded.extra_page_step, \
+            extra_page_fee_idr = excluded.extra_page_fee_idr, \
+            base_chapters_included = excluded.base_chapters_included, \
+            extra_chapter_fee_idr = excluded.extra_chapter_fee_idr, \
+            express_max_hours = excluded.express_max_hours, \
+            express_multiplier = excluded.express_multiplier, \
+            priority_max_hours = excluded.priority_max_hours, \
+            priority_multiplier = excluded.priority_multiplier, \
+            rounding_unit_idr = excluded.rounding_unit_idr, \
+            updated_by = excluded.updated_by, \
+            updated_at = excluded.updated_at",
+    )
+    .bind(cfg.paket_rapi_base_idr)
+    .bind(cfg.paket_lengkap_base_idr)
+    .bind(cfg.base_pages_included)
+    .bind(cfg.extra_page_step)
+    .bind(cfg.extra_page_fee_idr)
+    .bind(cfg.base_chapters_included)
+    .bind(cfg.extra_chapter_fee_idr)
+    .bind(cfg.express_max_hours)
+    .bind(cfg.express_multiplier)
+    .bind(cfg.priority_max_hours)
+    .bind(cfg.priority_multiplier)
+    .bind(cfg.rounding_unit_idr)
+    .bind(&actor_label)
+    .bind(&now)
+    .execute(&state.pool)
+    .await?;
+
+    Ok(Json(OrderPricingConfigResponse {
+        config: cfg,
+        is_custom: true,
+        updated_by: Some(actor_label),
+        updated_at: Some(now),
     }))
 }
 
@@ -1494,6 +1845,10 @@ pub async fn list_orders(
                 .push_bind(pat.clone())
                 .push(" OR LOWER(client_wa) LIKE ")
                 .push_bind(pat.clone())
+                .push(" OR LOWER(major) LIKE ")
+                .push_bind(pat.clone())
+                .push(" OR LOWER(institution_name) LIKE ")
+                .push_bind(pat.clone())
                 .push(")");
         }
     };
@@ -1503,7 +1858,7 @@ pub async fn list_orders(
     let (total,): (i64,) = count_qb.build_query_as().fetch_one(&state.pool).await?;
 
     let mut data_qb: QueryBuilder<Sqlite> = QueryBuilder::new(
-        "SELECT id, order_code, client_name, client_wa, report_type, package_type, deadline_at, \
+        "SELECT id, order_code, client_name, client_wa, major, institution_name, report_type, package_type, deadline_at, \
          status, raw_notes, guideline_text, raw_docx_extracted_text, extracted_guideline_json, \
          quote_estimate_json, wa_reply_draft, outline_json, draft_sections_json, \
          generated_docx_key, generated_docx_filename, generated_docx_size_bytes, qa_report_json, \
@@ -1608,6 +1963,16 @@ pub async fn update_order(
 
     let client_name = payload.client_name.unwrap_or(existing.client_name);
     let client_wa = payload.client_wa.unwrap_or(existing.client_wa);
+    let major = payload
+        .major
+        .as_deref()
+        .map(sanitize_order_meta)
+        .unwrap_or(existing.major);
+    let institution_name = payload
+        .institution_name
+        .as_deref()
+        .map(sanitize_order_meta)
+        .unwrap_or(existing.institution_name);
     let report_type = payload
         .report_type
         .map(|r| r.as_str().to_string())
@@ -1634,17 +1999,95 @@ pub async fn update_order(
         || guideline_text != existing_snapshot.guideline_text;
     let extracted_guideline_json = payload
         .extracted_guideline
-        .map(|g| serde_json::to_string(&g).unwrap_or_else(|_| "{}".to_string()))
+        .as_ref()
+        .map(|g| serde_json::to_string(g).unwrap_or_else(|_| "{}".to_string()))
         .or(existing.extracted_guideline_json);
+
+    let old_quote: Option<QuoteEstimate> = existing
+        .quote_estimate_json
+        .as_deref()
+        .and_then(|s| serde_json::from_str(s).ok());
+    let old_quote_total = old_quote.as_ref().map(|q| q.total_price_idr);
+
+    if let Some(ref q) = payload.quote_estimate {
+        if q.total_price_idr < 0 {
+            return Err(AppError::BadRequest(
+                "Total harga quote tidak boleh negatif.".to_string(),
+            ));
+        }
+        if q.estimated_pages < 1 {
+            return Err(AppError::BadRequest(
+                "Estimasi halaman minimal 1.".to_string(),
+            ));
+        }
+        if q.breakdown.iter().any(|item| item.label.trim().is_empty()) {
+            return Err(AppError::BadRequest(
+                "Label rincian biaya quote tidak boleh kosong.".to_string(),
+            ));
+        }
+    }
+
+    let quote_changed = payload
+        .quote_estimate
+        .as_ref()
+        .map(|q| {
+            Some(q.total_price_idr) != old_quote_total
+                || existing
+                    .quote_estimate_json
+                    .as_deref()
+                    .and_then(|s| serde_json::from_str::<QuoteEstimate>(s).ok())
+                    .map(|old| serde_json::to_string(&old).ok())
+                    != Some(serde_json::to_string(q).ok())
+        })
+        .unwrap_or(false);
+
+    let effective_quote: Option<QuoteEstimate> = payload.quote_estimate.clone().or(old_quote);
     let quote_estimate_json = payload
         .quote_estimate
-        .map(|q| serde_json::to_string(&q).unwrap_or_else(|_| "{}".to_string()))
+        .as_ref()
+        .map(|q| serde_json::to_string(q).unwrap_or_else(|_| "{}".to_string()))
         .or(existing.quote_estimate_json);
-    let wa_reply_draft = payload.wa_reply_draft.or(existing.wa_reply_draft);
+
     let outline_json = payload
         .outline
-        .map(|o| serde_json::to_string(&o).unwrap_or_else(|_| "[]".to_string()))
+        .as_ref()
+        .map(|o| serde_json::to_string(o).unwrap_or_else(|_| "[]".to_string()))
         .or(existing.outline_json);
+
+    let effective_guideline: Option<ExtractedGuideline> =
+        payload.extracted_guideline.clone().or_else(|| {
+            extracted_guideline_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+        });
+    let effective_outline: Vec<OutlineChapter> = payload
+        .outline
+        .clone()
+        .or_else(|| {
+            outline_json
+                .as_deref()
+                .and_then(|s| serde_json::from_str(s).ok())
+        })
+        .unwrap_or_default();
+
+    let wa_reply_draft = if payload.wa_reply_draft.is_some() {
+        payload.wa_reply_draft
+    } else if payload.sync_wa_reply_draft.unwrap_or(false) {
+        if let (Some(ref g), Some(ref q)) = (&effective_guideline, &effective_quote) {
+            let ctx = WaDraftContext {
+                order_code: &existing.order_code,
+                client_name: &client_name,
+                report_type: ReportType::from_db(&report_type),
+                package_type: PackageType::from_db(&package_type),
+            };
+            let extra_missing = collect_outline_confirmation_items(&effective_outline);
+            Some(compose_wa_reply_draft_from_ctx(&ctx, g, q, &extra_missing))
+        } else {
+            existing.wa_reply_draft
+        }
+    } else {
+        existing.wa_reply_draft
+    };
 
     let now = Utc::now().to_rfc3339();
     let completed_at = if new_status == "completed_acc" {
@@ -1669,13 +2112,15 @@ pub async fn update_order(
         .await?;
     }
     sqlx::query(
-        "UPDATE orders SET client_name = ?, client_wa = ?, report_type = ?, package_type = ?, \
-         deadline_at = ?, status = ?, raw_notes = ?, guideline_text = ?, \
-         extracted_guideline_json = ?, quote_estimate_json = ?, wa_reply_draft = ?, \
-         outline_json = ?, updated_at = ?, completed_at = ? WHERE id = ?",
+        "UPDATE orders SET client_name = ?, client_wa = ?, major = ?, institution_name = ?, \
+         report_type = ?, package_type = ?, deadline_at = ?, status = ?, raw_notes = ?, \
+         guideline_text = ?, extracted_guideline_json = ?, quote_estimate_json = ?, \
+         wa_reply_draft = ?, outline_json = ?, updated_at = ?, completed_at = ? WHERE id = ?",
     )
     .bind(&client_name)
     .bind(&client_wa)
+    .bind(&major)
+    .bind(&institution_name)
     .bind(&report_type)
     .bind(&package_type)
     .bind(&deadline_at)
@@ -1691,6 +2136,66 @@ pub async fn update_order(
     .bind(&id)
     .execute(&mut *tx)
     .await?;
+
+    if quote_changed {
+        if let Some(ref new_q) = effective_quote {
+            record_order_activity(
+                &mut *tx,
+                &id,
+                actor_type,
+                &actor_id,
+                &actor_label,
+                "quote_updated",
+                json!({
+                    "old_total_idr": old_quote_total,
+                    "new_total_idr": new_q.total_price_idr,
+                    "rationale": new_q.rationale,
+                }),
+            )
+            .await?;
+
+            if let Some(ref g) = effective_guideline {
+                let mut quote_payload = permission_payload_for_quote(
+                    &existing.order_code,
+                    g,
+                    new_q,
+                    wa_reply_draft.as_deref().unwrap_or(""),
+                );
+                if let Some(obj) = quote_payload.as_object_mut() {
+                    obj.insert("client_name".to_string(), json!(client_name));
+                    obj.insert("deadline_at".to_string(), json!(deadline_at));
+                    obj.insert("report_type".to_string(), json!(report_type));
+                    obj.insert("package_type".to_string(), json!(package_type));
+                    obj.insert(
+                        "generated_docx_filename".to_string(),
+                        json!(existing.generated_docx_filename),
+                    );
+                }
+                let perm_summary = format!(
+                    "Laporan {} ({}) • Margin {}-{}-{}-{} cm • Estimasi Rp {}",
+                    ReportType::from_db(&report_type).label(),
+                    PackageType::from_db(&package_type).label(),
+                    g.margin_cm.top,
+                    g.margin_cm.left,
+                    g.margin_cm.bottom,
+                    g.margin_cm.right,
+                    new_q.total_price_idr
+                );
+                let payload_str =
+                    serde_json::to_string(&quote_payload).unwrap_or_else(|_| "{}".to_string());
+                sqlx::query(
+                    "UPDATE permission_requests SET summary = ?, payload_json = ? \
+                     WHERE entity_type = 'order' AND entity_id = ? \
+                     AND gate_type = 'order_quote' AND status = 'pending'",
+                )
+                .bind(&perm_summary)
+                .bind(&payload_str)
+                .bind(&id)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
+    }
 
     if old_status != new_status {
         record_order_activity(
@@ -1752,7 +2257,7 @@ pub async fn update_order(
             )
             .await?;
         }
-    } else {
+    } else if !quote_changed {
         record_order_activity(
             &mut *tx,
             &id,
@@ -1851,12 +2356,17 @@ pub async fn add_order_files(
     let row = fetch_order_row(&state, &id).await?;
     let (actor_type, actor_id, actor_label) = principal.actor_tuple();
 
-    let existing_client_count: i64 = sqlx::query_scalar(
-        "SELECT COUNT(*) FROM order_files WHERE order_id = ? AND file_kind != 'qa_preview'",
+    let existing_rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT file_kind, COUNT(*) FROM order_files \
+         WHERE order_id = ? AND file_kind != 'qa_preview' GROUP BY file_kind",
     )
     .bind(&id)
-    .fetch_one(&state.pool)
+    .fetch_all(&state.pool)
     .await?;
+    let mut existing_counts: HashMap<String, usize> = existing_rows
+        .into_iter()
+        .map(|(k, c)| (k, c.max(0) as usize))
+        .collect();
 
     struct PendingUpload {
         kind: &'static str,
@@ -1875,9 +2385,10 @@ pub async fn add_order_files(
     {
         let name = field.name().unwrap_or("").to_string();
         let kind: &'static str = match name.as_str() {
-            "raw_docx" => "raw_docx",
+            "raw_docx" | "raw_docs" => "raw_docx",
             "photos" | "photo" => "photo",
-            "guideline_file" | "guideline" => "guideline",
+            "scanned_doc" | "scanned_docs" | "scan_doc" | "scan_docs" | "scans" => "scanned_doc",
+            "guideline_file" | "guideline" | "guidelines" => "guideline",
             _ => continue,
         };
         let filename = sanitize_filename(field.file_name(), "upload.bin");
@@ -1889,12 +2400,16 @@ pub async fn add_order_files(
         if bytes.is_empty() {
             continue;
         }
-        let (mime_type, ext) = validate_order_upload(&filename, &bytes, kind)?;
-        if (existing_client_count as usize) + pending.len() >= MAX_ORDER_FILES {
+        let limit = max_files_for_kind(kind);
+        let current_count = *existing_counts.get(kind).unwrap_or(&0);
+        if current_count >= limit {
             return Err(AppError::BadRequest(format!(
-                "Maximum {MAX_ORDER_FILES} files per order"
+                "Maksimal {limit} file untuk kategori {} per order.",
+                kind_display_label(kind)
             )));
         }
+        let (mime_type, ext) = validate_order_upload(&filename, &bytes, kind)?;
+        existing_counts.insert(kind.to_string(), current_count + 1);
         let extracted_text = if kind == "raw_docx" || kind == "guideline" {
             extract_text_from_upload(&bytes, &filename, &mime_type)
         } else {
@@ -2100,12 +2615,16 @@ pub async fn run_extract_quote(
     let has_raw_docx = files.iter().any(|f| f.file_kind == "raw_docx");
     let has_guideline_file = files.iter().any(|f| f.file_kind == "guideline");
 
+    let pricing = load_order_pricing_config(&state.pool).await?.config;
+
     let agent1 = run_agent1_guideline_and_quote(
         &state.config,
         &OrderAgentInput {
             order_code: &row.order_code,
             client_name: &row.client_name,
             client_wa: &row.client_wa,
+            major: &row.major,
+            institution_name: &row.institution_name,
             report_type: ReportType::from_db(&row.report_type),
             package_type: PackageType::from_db(&row.package_type),
             deadline_at: &row.deadline_at,
@@ -2116,6 +2635,7 @@ pub async fn run_extract_quote(
             has_raw_docx,
             has_guideline_file,
         },
+        &pricing,
     )
     .await;
 
@@ -2264,6 +2784,8 @@ pub async fn run_generate_outline(
             order_code: &row.order_code,
             client_name: &row.client_name,
             client_wa: &row.client_wa,
+            major: &row.major,
+            institution_name: &row.institution_name,
             report_type: ReportType::from_db(&row.report_type),
             package_type: PackageType::from_db(&row.package_type),
             deadline_at: &row.deadline_at,
@@ -2444,6 +2966,8 @@ pub async fn run_build_docx(
             order_code: &row.order_code,
             client_name: &row.client_name,
             client_wa: &row.client_wa,
+            major: &row.major,
+            institution_name: &row.institution_name,
             report_type,
             package_type: PackageType::from_db(&row.package_type),
             deadline_at: &row.deadline_at,
@@ -2464,6 +2988,8 @@ pub async fn run_build_docx(
         &title,
         report_type,
         &row.client_name,
+        &row.major,
+        &row.institution_name,
         &guideline,
         &draft_sections,
     )?;
@@ -2772,6 +3298,7 @@ pub async fn trigger_order_flywheel(
         &row.order_code,
         &row.client_name,
         &row.client_wa,
+        &row.institution_name,
         ReportType::from_db(&row.report_type),
         &format!("{}\n{}", row.raw_notes, row.raw_docx_extracted_text),
         guideline.as_ref(),
@@ -3719,7 +4246,9 @@ pub async fn replace_order_file(
                     requested_kind = Some(trimmed);
                 }
             }
-            "file" | "raw_docx" | "guideline" | "guideline_file" | "photo" | "photos" => {
+            "file" | "raw_docx" | "raw_docs" | "guideline" | "guidelines" | "guideline_file"
+            | "photo" | "photos" | "scanned_doc" | "scanned_docs" | "scan_doc" | "scan_docs"
+            | "scans" => {
                 let filename = sanitize_filename(field.file_name(), "upload.bin");
                 let bytes = field
                     .bytes()
@@ -3738,13 +4267,32 @@ pub async fn replace_order_file(
         .ok_or_else(|| AppError::BadRequest("File pengganti wajib diunggah.".to_string()))?;
 
     let target_kind = requested_kind.unwrap_or_else(|| existing.file_kind.clone());
-    if !matches!(target_kind.as_str(), "raw_docx" | "guideline" | "photo") {
+    if !matches!(
+        target_kind.as_str(),
+        "raw_docx" | "guideline" | "photo" | "scanned_doc"
+    ) {
         return Err(AppError::BadRequest(format!(
-            "file_kind '{target_kind}' tidak valid (gunakan raw_docx, guideline, atau photo)."
+            "file_kind '{target_kind}' tidak valid (gunakan raw_docx, guideline, photo, atau scanned_doc)."
         )));
     }
 
     let (mime_type, ext) = validate_order_upload(&new_filename, &bytes, &target_kind)?;
+    if target_kind != existing.file_kind {
+        let existing_target_count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM order_files WHERE order_id = ? AND file_kind = ?",
+        )
+        .bind(&id)
+        .bind(&target_kind)
+        .fetch_one(&state.pool)
+        .await?;
+        let limit = max_files_for_kind(&target_kind);
+        if existing_target_count as usize >= limit {
+            return Err(AppError::BadRequest(format!(
+                "Maksimal {limit} file untuk kategori {} per order.",
+                kind_display_label(&target_kind)
+            )));
+        }
+    }
     let new_storage_key = format!("orders/{id}/{}.{ext}", Uuid::now_v7());
     state
         .storage
@@ -4134,6 +4682,75 @@ pub async fn download_order_revision_docx(
         bytes,
     )
         .into_response())
+}
+
+pub(crate) async fn apply_company_intel_to_order(
+    state: &AppState,
+    order_id: &str,
+    scout_request_id: &str,
+    company_name: &str,
+    intel_block: &str,
+    principal: &Principal,
+) -> Result<OrderDetailDto, AppError> {
+    let existing = fetch_order_row(state, order_id).await?;
+    let next_notes =
+        crate::scout::splice_company_intel_into_notes(&existing.raw_notes, intel_block);
+    let now = Utc::now().to_rfc3339();
+    let (actor_type, actor_id, actor_label) = principal.actor_tuple();
+
+    let mut tx = state.pool.begin().await?;
+    if next_notes != existing.raw_notes
+        && (existing.generated_docx_key.is_some() || existing.qa_report_json.is_some())
+    {
+        archive_order_revision(
+            &mut tx,
+            &existing,
+            "source_updated",
+            Some(&format!(
+                "Arsip otomatis sebelum penerapan data Divisi Scout ({company_name})"
+            )),
+            &actor_label,
+            true,
+        )
+        .await?;
+    }
+
+    sqlx::query("UPDATE orders SET raw_notes = ?, updated_at = ? WHERE id = ?")
+        .bind(&next_notes)
+        .bind(&now)
+        .bind(order_id)
+        .execute(&mut *tx)
+        .await?;
+
+    sqlx::query(
+        "UPDATE company_scrape_requests \
+         SET applied_to_order_at = ?, applied_by = ?, updated_at = ? \
+         WHERE id = ?",
+    )
+    .bind(&now)
+    .bind(&actor_label)
+    .bind(&now)
+    .bind(scout_request_id)
+    .execute(&mut *tx)
+    .await?;
+
+    record_order_activity(
+        &mut *tx,
+        order_id,
+        actor_type,
+        &actor_id,
+        &actor_label,
+        "scout_data_applied",
+        json!({
+            "scout_request_id": scout_request_id,
+            "company_name": company_name
+        }),
+    )
+    .await?;
+
+    tx.commit().await?;
+
+    fetch_order_detail(state, order_id).await
 }
 
 #[cfg(test)]

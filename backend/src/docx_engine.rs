@@ -240,6 +240,8 @@ pub fn build_formatted_docx(
     title: &str,
     report_type: ReportType,
     client_name: &str,
+    major: &str,
+    institution_name: &str,
     guideline: &ExtractedGuideline,
     sections: &[DraftChapter],
 ) -> Result<Vec<u8>, AppError> {
@@ -396,13 +398,36 @@ pub fn build_formatted_docx(
     body.push_str(&centered_para(
         &format!("Disusun oleh: {client_name}"),
         font_half_pt,
-        240,
+        if !major.trim().is_empty() || !institution_name.trim().is_empty() {
+            120
+        } else {
+            240
+        },
     ));
-    body.push_str(&centered_para(
-        "[PERLU KONFIRMASI KLIEN: NIM/NIS, Logo & Nama Sekolah/Kampus, Tahun Akademik]",
-        font_half_pt,
-        1400,
-    ));
+    if !major.trim().is_empty() {
+        body.push_str(&centered_para(
+            &format!("Jurusan / Program Studi: {}", major.trim()),
+            font_half_pt,
+            if !institution_name.trim().is_empty() {
+                120
+            } else {
+                240
+            },
+        ));
+    }
+    if !institution_name.trim().is_empty() {
+        body.push_str(&centered_bold_para(
+            &institution_name.trim().to_uppercase(),
+            font_half_pt + 2,
+            240,
+        ));
+    }
+    let cover_marker = if !institution_name.trim().is_empty() {
+        "[PERLU KONFIRMASI KLIEN: NIM/NIS, Logo Instansi, Tahun Akademik]"
+    } else {
+        "[PERLU KONFIRMASI KLIEN: NIM/NIS, Logo & Nama Sekolah/Kampus, Tahun Akademik]"
+    };
+    body.push_str(&centered_para(cover_marker, font_half_pt, 1400));
     body.push_str(&centered_para(
         "Diformat dengan standar diformat.id",
         20,
@@ -702,6 +727,8 @@ mod tests {
             "Laporan PKL Administrasi",
             ReportType::Pkl,
             "Budi Santoso",
+            "Teknik Informatika",
+            "Politeknik Negeri Contoh",
             &guideline,
             &sections,
         )

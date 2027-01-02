@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { Briefcase, Compass, FileCheck, Megaphone, Palette } from 'lucide-svelte';
+	import { Briefcase, Compass, FileCheck, Megaphone, Palette, Radar } from 'lucide-svelte';
 	import { DIVISION_META, type DivisionId } from '#lib/format.ts';
 
 	interface Props {
@@ -37,6 +37,8 @@
 			<Briefcase class={iconSize} />
 		{:else if division === 'qa'}
 			<FileCheck class={iconSize} />
+		{:else if division === 'scout'}
+			<Radar class={iconSize} />
 		{:else if division === 'designer'}
 			<Palette class={iconSize} />
 		{:else if division === 'researcher'}
@@ -49,6 +51,8 @@
 	<Briefcase class="{iconSize} shrink-0 {extraClass}" />
 {:else if division === 'qa'}
 	<FileCheck class="{iconSize} shrink-0 {extraClass}" />
+{:else if division === 'scout'}
+	<Radar class="{iconSize} shrink-0 {extraClass}" />
 {:else if division === 'designer'}
 	<Palette class="{iconSize} shrink-0 {extraClass}" />
 {:else if division === 'researcher'}

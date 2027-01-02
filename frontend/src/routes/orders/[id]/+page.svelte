@@ -9,21 +9,29 @@
 		formatRelativeTime,
 		formatShortDate,
 		GATE_TYPE_META,
+		inferCompanyNameFromNotes,
+		ORDER_FILE_LIMITS,
 		ORDER_STATUS_META,
+		SCOUT_STATUS_META,
 		toWaLink
 	} from '#lib/format.ts';
+	import DivisionIcon from '#lib/components/DivisionIcon.svelte';
 	import { inbox } from '#lib/stores/inbox.svelte.ts';
 	import { toast } from '#lib/stores/toast.svelte.ts';
 	import type {
+		CompanyScrapeRequest,
 		FollowupMissingItem,
 		OrderActivity,
 		OrderDetail,
 		OrderRevision,
-		OrderStatus
+		OrderStatus,
+		QuoteBreakdownItem,
+		QuoteEstimate
 	} from '#lib/types.ts';
 	import {
 		ArrowLeft,
 		BookOpen,
+		Building2,
 		CheckCircle2,
 		ChevronDown,
 		ChevronUp,
@@ -31,7 +39,9 @@
 		Download,
 		ExternalLink,
 		FileCheck2,
+		FileScan,
 		FileText,
+		GraduationCap,
 		History,
 		Image as ImageIcon,
 		Inbox,
@@ -40,11 +50,13 @@
 		Pencil,
 		Play,
 		Plus,
+		Radar,
 		RefreshCw,
 		RotateCcw,
 		Save,
 		ShieldAlert,
 		ShieldCheck,
+		SlidersHorizontal,
 		Sparkles,
 		Trash2,
 		Upload,
@@ -64,6 +76,37 @@
 	let followupOverrides = $state<Record<string, boolean>>({});
 	let showDeleteConfirm = $state(false);
 
+	// Divisi Scout Request Modal
+	let showScoutModal = $state(false);
+	let scoutCompanyName = $state('');
+	let scoutCompanyUrl = $state('');
+	let scoutLocationHint = $state('');
+	let scoutNotes = $state('');
+	let scoutPriority = $state<'normal' | 'urgent'>('normal');
+
+	// Inline Client Info Editor (Name, WA, Major, Institution)
+	let editingClientInfo = $state(false);
+	let editClientName = $state('');
+	let editClientWa = $state('');
+	let editMajor = $state('');
+	let editInstitutionName = $state('');
+
+	// Per-Order Quote / Price Tweak Modal
+	let showPriceModal = $state(false);
+	let priceEstimatedPages = $state(15);
+	let priceUrgencyLevel = $state<'reguler' | 'prioritas' | 'express'>('reguler');
+	let priceRationale = $state('');
+	let priceBreakdown = $state<QuoteBreakdownItem[]>([]);
+	let priceDirectTotal = $state<number>(0);
+	let priceSyncWaDraft = $state(true);
+
+	const priceTotalIdr = $derived(
+		Math.max(
+			0,
+			priceBreakdown.reduce((acc, item) => acc + (Math.round(Number(item.amount_idr) || 0)), 0)
+		)
+	);
+
 	// Executive State Transition / Rollback Modal
 	let showStateModal = $state(false);
 	let targetStatus = $state<OrderStatus>('drafting');
@@ -71,9 +114,11 @@
 	let archiveSnapshot = $state(true);
 
 	// Executive Client File Manager (separated by domain)
-	type ClientFileKind = 'photo' | 'raw_docx' | 'guideline';
+	type ClientFileKind = 'photo' | 'scanned_doc' | 'raw_docx' | 'guideline';
 	let showAddPhoto = $state(false);
 	let addPhotoSelected = $state<File[]>([]);
+	let showAddScan = $state(false);
+	let addScanSelected = $state<File[]>([]);
 	let showAddDocx = $state(false);
 	let addDocxSelected = $state<File[]>([]);
 	let showAddGuideline = $state(false);
@@ -112,12 +157,247 @@
 			order.outline !== null
 	);
 	const photoFiles = $derived((order?.files ?? []).filter((f) => f.file_kind === 'photo'));
+	const scannedDocFiles = $derived(
+		(order?.files ?? []).filter((f) => f.file_kind === 'scanned_doc')
+	);
 	const rawDocxFiles = $derived((order?.files ?? []).filter((f) => f.file_kind === 'raw_docx'));
 	const guidelineFiles = $derived((order?.files ?? []).filter((f) => f.file_kind === 'guideline'));
 	const qaPreviewFiles = $derived((order?.files ?? []).filter((f) => f.file_kind === 'qa_preview'));
 	const orderRevisions = $derived(order?.revisions ?? []);
+	const orderScoutRequests = $derived(order?.scout_requests ?? []);
 	const pendingPermissions = $derived(order?.pending_permissions ?? []);
 	const orderActivities = $derived(order?.activities ?? []);
+
+	function startEditClientInfo() {
+		if (!order) return;
+		editClientName = order.client_name;
+		editClientWa = order.client_wa;
+		editMajor = order.major ?? '';
+		editInstitutionName = order.institution_name ?? '';
+		editingClientInfo = true;
+	}
+
+	async function handleSaveClientInfo(e: SubmitEvent) {
+		e.preventDefault();
+		if (!order || busyAction !== null) return;
+		if (!editClientName.trim() || !editClientWa.trim()) {
+			toast.error('Nama klien dan nomor WA wajib diisi.');
+			return;
+		}
+		const seq = loadSeq;
+		busyAction = 'save-client-info';
+		try {
+			const updated = await api.updateOrder(order.id, {
+				client_name: editClientName.trim(),
+				client_wa: editClientWa.trim(),
+				major: editMajor.trim(),
+				institution_name: editInstitutionName.trim()
+			});
+			if (seq !== loadSeq) return;
+			order = updated;
+			editingClientInfo = false;
+			toast.success('Info klien, jurusan & instansi diperbarui.');
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal memperbarui info klien');
+		} finally {
+			busyAction = null;
+		}
+	}
+
+	function openPriceModal() {
+		if (!order) return;
+		const q = order.quote_estimate;
+		priceEstimatedPages = q?.estimated_pages ?? 15;
+		const rawUrg = (q?.urgency_level ?? 'reguler').toLowerCase();
+		priceUrgencyLevel = rawUrg === 'express' || rawUrg === 'prioritas' ? rawUrg : 'reguler';
+		priceRationale = q?.rationale ?? 'Penyesuaian harga oleh Admin';
+		if (q && q.breakdown.length > 0) {
+			priceBreakdown = q.breakdown.map((b) => ({ label: b.label, amount_idr: b.amount_idr }));
+		} else {
+			priceBreakdown = [
+				{
+					label: `${order.package_type === 'paket_lengkap' ? 'Paket Lengkap' : 'Paket Rapi'} — Laporan ${order.report_type.toUpperCase()}`,
+					amount_idr: order.package_type === 'paket_lengkap' ? 120000 : 45000
+				}
+			];
+		}
+		priceDirectTotal = Math.max(
+			0,
+			priceBreakdown.reduce((acc, b) => acc + (Math.round(Number(b.amount_idr) || 0)), 0)
+		);
+		priceSyncWaDraft = order.status === 'intake_pending' || order.status === 'quoted';
+		showPriceModal = true;
+	}
+
+	function addPriceRow(kind: 'item' | 'discount') {
+		if (kind === 'discount') {
+			priceBreakdown = [...priceBreakdown, { label: 'Diskon / Promo Admin', amount_idr: -10000 }];
+		} else {
+			priceBreakdown = [...priceBreakdown, { label: 'Biaya tambahan', amount_idr: 15000 }];
+		}
+	}
+
+	function removePriceRow(idx: number) {
+		priceBreakdown = priceBreakdown.filter((_, i) => i !== idx);
+	}
+
+	function applyDirectTotalOverride() {
+		const target = Math.max(0, Math.round(Number(priceDirectTotal) || 0));
+		const adjLabel = 'Penyesuaian / Diskon Admin';
+		const withoutAdj = priceBreakdown.filter((b) => b.label.trim() !== adjLabel);
+		const sumWithout = withoutAdj.reduce((acc, b) => acc + Math.round(Number(b.amount_idr) || 0), 0);
+		const diff = target - sumWithout;
+		if (diff === 0) {
+			priceBreakdown = withoutAdj;
+		} else {
+			priceBreakdown = [...withoutAdj, { label: adjLabel, amount_idr: diff }];
+		}
+	}
+
+	async function handleSavePriceTweak(e: SubmitEvent) {
+		e.preventDefault();
+		if (!order || busyAction !== null) return;
+		const cleanedRows = priceBreakdown
+			.map((r) => ({ label: r.label.trim(), amount_idr: Math.round(Number(r.amount_idr) || 0) }))
+			.filter((r) => r.label.length > 0);
+		if (cleanedRows.length === 0) {
+			toast.error('Tambahkan minimal 1 baris rincian biaya.');
+			return;
+		}
+		const total = Math.max(0, cleanedRows.reduce((acc, r) => acc + r.amount_idr, 0));
+		const existing = order.quote_estimate;
+		const urgMult =
+			existing && existing.urgency_level === priceUrgencyLevel
+				? existing.urgency_multiplier
+				: priceUrgencyLevel === 'express'
+					? 0.5
+					: priceUrgencyLevel === 'prioritas'
+						? 0.25
+						: 0;
+		const urgFee = cleanedRows
+			.filter((r) => r.label.toLowerCase().includes('urgensi'))
+			.reduce((acc, r) => acc + r.amount_idr, 0);
+		const compFee = cleanedRows
+			.filter((r) => r.label.toLowerCase().includes('kompleksitas'))
+			.reduce((acc, r) => acc + r.amount_idr, 0);
+		const nextQuote: QuoteEstimate = {
+			base_price_idr: cleanedRows[0]?.amount_idr ?? total,
+			estimated_pages: Math.max(1, Math.round(Number(priceEstimatedPages) || 1)),
+			urgency_level: priceUrgencyLevel,
+			urgency_multiplier: urgMult,
+			urgency_fee_idr: urgFee,
+			complexity_fee_idr: compFee,
+			total_price_idr: total,
+			breakdown: cleanedRows,
+			rationale: priceRationale.trim() || 'Penyesuaian harga oleh Admin'
+		};
+
+		const seq = loadSeq;
+		busyAction = 'save-price';
+		try {
+			const updated = await api.updateOrder(order.id, {
+				quote_estimate: nextQuote,
+				sync_wa_reply_draft: priceSyncWaDraft
+			});
+			if (seq !== loadSeq) return;
+			order = updated;
+			showPriceModal = false;
+			toast.success(
+				priceSyncWaDraft
+					? `Harga diperbarui ke ${formatIdr(total)} & draft WA ikut disinkronkan!`
+					: `Harga order diperbarui ke ${formatIdr(total)}.`
+			);
+			await inbox.refresh();
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal memperbarui harga order');
+		} finally {
+			busyAction = null;
+		}
+	}
+
+	function openScoutModal() {
+		if (!order) return;
+		const combined = `${order.raw_notes}\n${order.raw_docx_extracted_text}`;
+		scoutCompanyName = inferCompanyNameFromNotes(combined) || order.institution_name || '';
+		scoutCompanyUrl = '';
+		scoutLocationHint = '';
+		scoutNotes = '';
+		scoutPriority = 'normal';
+		showScoutModal = true;
+	}
+
+	async function submitOrderScout(runNow: boolean) {
+		if (!order || busyAction !== null) return;
+		if (!scoutCompanyName.trim()) {
+			toast.error('Masukkan nama perusahaan / instansi yang ingin dicari Scout.');
+			return;
+		}
+		const seq = loadSeq;
+		busyAction = runNow ? 'scout-create-run' : 'scout-create';
+		try {
+			const created = await api.requestOrderCompanyScout(order.id, {
+				company_name: scoutCompanyName.trim(),
+				company_url: scoutCompanyUrl.trim() || null,
+				location_hint: scoutLocationHint.trim() || null,
+				focus_fields: ['Alamat', 'Profil / Sejarah', 'Visi & Misi', 'Kontak Resmi'],
+				request_notes: scoutNotes.trim() || undefined,
+				priority: scoutPriority,
+				run_immediately: runNow
+			});
+			if (seq !== loadSeq) return;
+			showScoutModal = false;
+			if (created.status === 'completed') {
+				toast.success(`Scout selesai mencari "${created.company_name}"! Klik Terapkan ke Catatan.`);
+			} else if (created.status === 'failed') {
+				toast.error(`Request masuk, namun scrape gagal: ${created.last_error ?? 'cek URL'}`);
+			} else {
+				toast.success(`Request "${created.company_name}" dikirim ke antrean Divisi Scout!`);
+			}
+			await loadOrder(order.id);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal mengirim request ke Divisi Scout');
+		} finally {
+			busyAction = null;
+		}
+	}
+
+	async function handleRunOrderScout(req: CompanyScrapeRequest) {
+		if (!order || busyAction !== null) return;
+		const seq = loadSeq;
+		busyAction = `scout-run-${req.id}`;
+		try {
+			const updated = await api.runScoutRequest(req.id);
+			if (seq !== loadSeq) return;
+			if (updated.status === 'completed') {
+				toast.success(`Scrape selesai untuk "${updated.company_name}"!`);
+			} else {
+				toast.error(`Scrape gagal: ${updated.last_error ?? 'sumber tidak dapat diakses'}`);
+			}
+			await loadOrder(order.id);
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal menjalankan scrape Scout');
+		} finally {
+			busyAction = null;
+		}
+	}
+
+	async function handleApplyOrderScout(req: CompanyScrapeRequest) {
+		if (!order || busyAction !== null) return;
+		const seq = loadSeq;
+		busyAction = `scout-apply-${req.id}`;
+		try {
+			const res = await api.applyScoutToOrder(req.id);
+			if (seq !== loadSeq) return;
+			order = res.order;
+			resetFollowupOverrides();
+			toast.success(`Data "${req.company_name}" diterapkan ke Source of Truth order!`);
+			await inbox.refresh();
+		} catch (err) {
+			toast.error(err instanceof Error ? err.message : 'Gagal menerapkan data Scout ke order');
+		} finally {
+			busyAction = null;
+		}
+	}
 	const hasGeneratedArtifacts = $derived(
 		order !== null && (Boolean(order.generated_docx_filename) || order.qa_report !== null)
 	);
@@ -379,13 +659,16 @@
 		if (kind === 'raw_docx') return '.docx,.txt,.md';
 		if (kind === 'photo')
 			return 'image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.jfif,.gif,.bmp,.avif';
+		if (kind === 'scanned_doc')
+			return '.pdf,application/pdf,image/png,image/jpeg,image/webp,image/gif,image/bmp,image/avif,.png,.jpg,.jpeg,.webp,.jfif,.gif,.bmp,.avif';
 		return '.pdf,.docx,.txt,.md,image/png,image/jpeg,image/webp,.png,.jpg,.jpeg,.webp,.jfif';
 	}
 
 	function fileKindLabel(kind: string): string {
 		if (kind === 'raw_docx') return 'Dokumen Mentah';
 		if (kind === 'guideline') return 'Panduan Format';
-		if (kind === 'photo') return 'Foto Kegiatan';
+		if (kind === 'scanned_doc') return 'Scan Dokumen';
+		if (kind === 'photo') return 'Foto Dokumentasi';
 		return kind;
 	}
 
@@ -419,6 +702,9 @@
 		if (action === 'qa_approved') return 'Hasil QA di-ACC';
 		if (action === 'qa_rejected') return 'Hasil QA diminta revisi';
 		if (action === 'flywheel_sent') return 'Dikirim ke Researcher (anonim)';
+		if (action === 'scout_requested') return 'Request Divisi Scout dibuat';
+		if (action === 'scout_data_applied') return 'Data Divisi Scout diterapkan';
+		if (action === 'quote_updated') return 'Harga quote diubah';
 		return action;
 	}
 
@@ -430,10 +716,18 @@
 			const toLabel = ORDER_STATUS_META[d.to]?.shortLabel ?? d.to;
 			parts.push(`${fromLabel} → ${toLabel}`);
 		}
+		if (typeof d.old_total_idr === 'number' && typeof d.new_total_idr === 'number') {
+			parts.push(`${formatIdr(d.old_total_idr)} → ${formatIdr(d.new_total_idr)}`);
+		} else if (typeof d.new_total_idr === 'number') {
+			parts.push(`Total: ${formatIdr(d.new_total_idr)}`);
+		}
 		if (typeof d.old_filename === 'string' && typeof d.new_filename === 'string') {
 			parts.push(`${d.old_filename} → ${d.new_filename}`);
 		} else if (typeof d.filename === 'string') {
 			parts.push(d.filename);
+		}
+		if (typeof d.company_name === 'string' && d.company_name.trim()) {
+			parts.push(d.company_name.trim());
 		}
 		if (typeof d.added_count === 'number') {
 			parts.push(`+${d.added_count} file`);
@@ -474,29 +768,85 @@
 		editingSource = true;
 	}
 
-	function appendSelectedFiles(current: File[], incomingList: FileList | null): File[] {
+	function remainingSlotsForKind(kind: ClientFileKind): number {
+		const existingCount =
+			kind === 'photo'
+				? photoFiles.length
+				: kind === 'scanned_doc'
+					? scannedDocFiles.length
+					: kind === 'raw_docx'
+						? rawDocxFiles.length
+						: guidelineFiles.length;
+		return Math.max(0, ORDER_FILE_LIMITS[kind] - existingCount);
+	}
+
+	function appendSelectedFiles(
+		current: File[],
+		incomingList: FileList | null,
+		maxTotal: number,
+		label: string,
+		kindLimit: number
+	): File[] {
 		const incoming = incomingList ? Array.from(incomingList) : [];
 		if (incoming.length === 0) return current;
 		const seen = new Set(current.map((f) => `${f.name}:${f.size}:${f.lastModified}`));
 		const next = [...current];
+		let dropped = 0;
 		for (const file of incoming) {
 			const key = `${file.name}:${file.size}:${file.lastModified}`;
-			if (!seen.has(key)) {
-				seen.add(key);
-				next.push(file);
+			if (seen.has(key)) continue;
+			if (next.length >= maxTotal) {
+				dropped += 1;
+				continue;
 			}
+			seen.add(key);
+			next.push(file);
+		}
+		if (dropped > 0) {
+			toast.error(
+				`Maksimal ${kindLimit} file ${label} per order (sisa slot: ${maxTotal}, ${dropped} file dilewati).`
+			);
 		}
 		return next;
 	}
 
 	function handleDomainFilePick(kind: ClientFileKind, e: Event) {
 		const input = e.currentTarget as HTMLInputElement;
+		const maxSlots = remainingSlotsForKind(kind);
+		const label = fileKindLabel(kind);
+		const kindLimit = ORDER_FILE_LIMITS[kind];
 		if (kind === 'photo') {
-			addPhotoSelected = appendSelectedFiles(addPhotoSelected, input.files);
+			addPhotoSelected = appendSelectedFiles(
+				addPhotoSelected,
+				input.files,
+				maxSlots,
+				label,
+				kindLimit
+			);
+		} else if (kind === 'scanned_doc') {
+			addScanSelected = appendSelectedFiles(
+				addScanSelected,
+				input.files,
+				maxSlots,
+				label,
+				kindLimit
+			);
 		} else if (kind === 'raw_docx') {
-			addDocxSelected = appendSelectedFiles(addDocxSelected, input.files);
+			addDocxSelected = appendSelectedFiles(
+				addDocxSelected,
+				input.files,
+				maxSlots,
+				label,
+				kindLimit
+			);
 		} else {
-			addGuidelineSelected = appendSelectedFiles(addGuidelineSelected, input.files);
+			addGuidelineSelected = appendSelectedFiles(
+				addGuidelineSelected,
+				input.files,
+				maxSlots,
+				label,
+				kindLimit
+			);
 		}
 		input.value = '';
 	}
@@ -504,6 +854,8 @@
 	function removeDomainSelected(kind: ClientFileKind, idx: number) {
 		if (kind === 'photo') {
 			addPhotoSelected = addPhotoSelected.filter((_, i) => i !== idx);
+		} else if (kind === 'scanned_doc') {
+			addScanSelected = addScanSelected.filter((_, i) => i !== idx);
 		} else if (kind === 'raw_docx') {
 			addDocxSelected = addDocxSelected.filter((_, i) => i !== idx);
 		} else {
@@ -559,9 +911,11 @@
 		const selected =
 			kind === 'photo'
 				? addPhotoSelected
-				: kind === 'raw_docx'
-					? addDocxSelected
-					: addGuidelineSelected;
+				: kind === 'scanned_doc'
+					? addScanSelected
+					: kind === 'raw_docx'
+						? addDocxSelected
+						: addGuidelineSelected;
 		if (selected.length === 0) {
 			toast.error(`Pilih minimal satu ${fileKindLabel(kind).toLowerCase()} untuk diunggah.`);
 			return;
@@ -581,6 +935,9 @@
 			if (kind === 'photo') {
 				addPhotoSelected = [];
 				showAddPhoto = false;
+			} else if (kind === 'scanned_doc') {
+				addScanSelected = [];
+				showAddScan = false;
 			} else if (kind === 'raw_docx') {
 				addDocxSelected = [];
 				showAddDocx = false;
@@ -702,11 +1059,16 @@
 		showResolvedFollowup = false;
 		resetFollowupOverrides();
 		showDeleteConfirm = false;
+		showScoutModal = false;
+		showPriceModal = false;
+		editingClientInfo = false;
 		showStateModal = false;
 		stateReason = '';
 		archiveSnapshot = true;
 		showAddPhoto = false;
 		addPhotoSelected = [];
+		showAddScan = false;
+		addScanSelected = [];
 		showAddDocx = false;
 		addDocxSelected = [];
 		showAddGuideline = false;
@@ -949,28 +1311,96 @@
 							</a>
 						{/if}
 					</div>
-					<h1 class="text-2xl sm:text-3xl font-extrabold tracking-[-0.02em]" style="color: var(--ink-primary);">
-						{order.client_name}
-					</h1>
-					<p class="text-xs sm:text-sm" style="color: var(--ink-muted);">
-						WA: <strong class="font-mono" style="color: var(--ink-secondary);">{order.client_wa}</strong>
-						· Deadline: <strong style="color: var(--ink-secondary);">{formatShortDate(order.deadline_at)}</strong>
-						({formatRelativeTime(order.deadline_at)})
-					</p>
+					{#if editingClientInfo}
+						<form onsubmit={handleSaveClientInfo} class="mt-2 rounded-xl border p-3.5 space-y-2.5 max-w-xl" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+							<div class="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+								<label class="block space-y-0.5">
+									<span class="text-[10.5px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">Nama Klien *</span>
+									<input type="text" class="archival-input w-full text-xs py-1.5" bind:value={editClientName} required />
+								</label>
+								<label class="block space-y-0.5">
+									<span class="text-[10.5px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">Nomor WA *</span>
+									<input type="tel" class="archival-input w-full text-xs py-1.5 font-mono" bind:value={editClientWa} required />
+								</label>
+								<label class="block space-y-0.5">
+									<span class="text-[10.5px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">Jurusan / Prodi</span>
+									<input type="text" class="archival-input w-full text-xs py-1.5" bind:value={editMajor} placeholder="Mis. Teknik Informatika" />
+								</label>
+								<label class="block space-y-0.5">
+									<span class="text-[10.5px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">Nama Instansi / Kampus / Sekolah</span>
+									<input type="text" class="archival-input w-full text-xs py-1.5" bind:value={editInstitutionName} placeholder="Mis. Politeknik Negeri Bandung" />
+								</label>
+							</div>
+							<div class="flex items-center justify-end gap-2">
+								<button type="button" onclick={() => (editingClientInfo = false)} class="btn-ghost text-xs py-1 px-2.5">Batal</button>
+								<button type="submit" disabled={busyAction !== null} class="btn-cobalt text-xs py-1 px-3">
+									<Save class="h-3 w-3" />
+									{busyAction === 'save-client-info' ? 'Menyimpan...' : 'Simpan Info'}
+								</button>
+							</div>
+						</form>
+					{:else}
+						<div class="flex flex-wrap items-center gap-2">
+							<h1 class="text-2xl sm:text-3xl font-extrabold tracking-[-0.02em]" style="color: var(--ink-primary);">
+								{order.client_name}
+							</h1>
+							<button
+								type="button"
+								onclick={startEditClientInfo}
+								class="btn-ghost text-[11px] py-1 px-2"
+								title="Edit nama, WA, jurusan, dan nama instansi"
+							>
+								<Pencil class="h-3 w-3" />
+								Edit Info
+							</button>
+						</div>
+						{#if order.major || order.institution_name}
+							<div class="flex flex-wrap items-center gap-2 text-xs">
+								{#if order.major}
+									<span class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-semibold" style="border-color: var(--border-hairline); background-color: var(--bg-elevated); color: var(--ink-secondary);">
+										<GraduationCap class="h-3 w-3" />
+										{order.major}
+									</span>
+								{/if}
+								{#if order.institution_name}
+									<span class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 font-semibold" style="border-color: var(--border-hairline); background-color: var(--bg-elevated); color: var(--ink-secondary);">
+										<Building2 class="h-3 w-3" />
+										{order.institution_name}
+									</span>
+								{/if}
+							</div>
+						{/if}
+						<p class="text-xs sm:text-sm" style="color: var(--ink-muted);">
+							WA: <strong class="font-mono" style="color: var(--ink-secondary);">{order.client_wa}</strong>
+							· Deadline: <strong style="color: var(--ink-secondary);">{formatShortDate(order.deadline_at)}</strong>
+							({formatRelativeTime(order.deadline_at)})
+						</p>
+					{/if}
 				</div>
 
 				{#if order.quote_estimate}
-					<div class="rounded-xl border px-4 py-3 text-left md:text-right shrink-0" style="border-color: var(--accent-soft-border); background-color: var(--accent-soft);">
-						<p class="text-[10.5px] font-bold uppercase tracking-[0.08em]" style="color: var(--accent-text);">
-							Estimasi Harga
-						</p>
-						<p class="text-xl font-extrabold tabular-nums mt-0.5" style="color: var(--ink-primary);">
-							{formatIdr(order.quote_estimate.total_price_idr)}
-						</p>
-						<p class="text-[11px]" style="color: var(--ink-muted);">
-							~{order.quote_estimate.estimated_pages} hal · Urgensi {order.quote_estimate.urgency_level}
-						</p>
+					<div class="rounded-xl border px-4 py-3 text-left md:text-right shrink-0 space-y-1.5" style="border-color: var(--accent-soft-border); background-color: var(--accent-soft);">
+						<div>
+							<p class="text-[10.5px] font-bold uppercase tracking-[0.08em]" style="color: var(--accent-text);">
+								Estimasi Harga
+							</p>
+							<p class="text-xl font-extrabold tabular-nums mt-0.5" style="color: var(--ink-primary);">
+								{formatIdr(order.quote_estimate.total_price_idr)}
+							</p>
+							<p class="text-[11px]" style="color: var(--ink-muted);">
+								~{order.quote_estimate.estimated_pages} hal · Urgensi {order.quote_estimate.urgency_level}
+							</p>
+						</div>
+						<button type="button" onclick={openPriceModal} class="btn-ghost text-[11px] py-1 px-2.5 w-full md:w-auto justify-center">
+							<SlidersHorizontal class="h-3 w-3" />
+							Tweak Harga
+						</button>
 					</div>
+				{:else}
+					<button type="button" onclick={openPriceModal} class="btn-ghost text-xs shrink-0 self-start">
+						<SlidersHorizontal class="h-3.5 w-3.5" />
+						Atur Harga Manual
+					</button>
 				{/if}
 			</div>
 
@@ -1105,6 +1535,15 @@
 										Reset Pilihan
 									</button>
 								{/if}
+								<button
+									type="button"
+									onclick={openScoutModal}
+									class="btn-ghost text-xs py-1.5 px-3"
+									title="Minta Divisi Scout mencari profil perusahaan / instansi untuk melengkapi data"
+								>
+									<Radar class="h-3.5 w-3.5" style="color: #0284C7;" />
+									Minta Scout
+								</button>
 								<button
 									type="button"
 									onclick={jumpToSourceOfTruth}
@@ -1386,9 +1825,15 @@
 
 					{#if order.quote_estimate}
 						<div class="rounded-xl border p-4 space-y-2.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
-							<p class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
-								Rincian Estimasi Harga
-							</p>
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<p class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
+									Rincian Estimasi Harga
+								</p>
+								<button type="button" onclick={openPriceModal} class="btn-ghost text-[11px] py-1 px-2.5">
+									<SlidersHorizontal class="h-3 w-3" />
+									Tweak Harga
+								</button>
+							</div>
 							<div class="divide-y text-xs" style="border-color: var(--border-hairline);">
 								{#each order.quote_estimate.breakdown as item, idx (`${idx}-${item.label}`)}
 									<div class="py-1.5 flex items-center justify-between gap-2">
@@ -2066,7 +2511,7 @@
 					onchange={handleReplaceFileChange}
 				/>
 
-				<!-- 1A. Foto Kegiatan · Dokumentasi -->
+				<!-- 1A. Foto Dokumentasi -->
 				<div class="paper-card p-5 space-y-3">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<div class="flex flex-wrap items-center gap-1.5">
@@ -2074,7 +2519,7 @@
 								<ImageIcon class="h-3.5 w-3.5" />
 							</span>
 							<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-primary);">
-								Foto Kegiatan ({photoFiles.length})
+								Foto Dokumentasi ({photoFiles.length}/{ORDER_FILE_LIMITS.photo})
 							</h3>
 							<span class="rounded bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.05em]">
 								Dokumentasi
@@ -2082,13 +2527,15 @@
 						</div>
 						<button
 							type="button"
-							disabled={busyAction !== null}
+							disabled={busyAction !== null || (!showAddPhoto && photoFiles.length >= ORDER_FILE_LIMITS.photo)}
 							onclick={() => (showAddPhoto = !showAddPhoto)}
 							class="btn-ghost text-[11px] py-1 px-2"
 						>
 							{#if showAddPhoto}
 								<X class="h-3 w-3" />
 								Tutup
+							{:else if photoFiles.length >= ORDER_FILE_LIMITS.photo}
+								Penuh
 							{:else}
 								<Plus class="h-3 w-3" />
 								Tambah Foto
@@ -2100,15 +2547,15 @@
 						<div class="rounded-xl border p-3 space-y-2.5 text-xs border-emerald-500/30 bg-emerald-500/5">
 							<div class="flex flex-wrap items-center justify-between gap-2">
 								<span class="text-[10px] font-bold uppercase tracking-[0.06em] text-emerald-700 dark:text-emerald-300">
-									.png / .jpg / .webp / .jfif / .gif
+									.png / .jpg / .webp / .jfif / .gif · sisa {remainingSlotsForKind('photo')}
 								</span>
-								<label class="btn-ghost text-[11px] py-1 px-2.5 {busyAction !== null ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
+								<label class="btn-ghost text-[11px] py-1 px-2.5 {busyAction !== null || addPhotoSelected.length >= remainingSlotsForKind('photo') ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
 									<Plus class="h-3 w-3" />
-									Pilih Foto
+									{addPhotoSelected.length >= remainingSlotsForKind('photo') ? 'Slot Penuh' : 'Pilih Foto'}
 									<input
 										type="file"
 										multiple
-										disabled={busyAction !== null}
+										disabled={busyAction !== null || addPhotoSelected.length >= remainingSlotsForKind('photo')}
 										accept={acceptForKind('photo')}
 										onchange={(e) => handleDomainFilePick('photo', e)}
 										class="hidden"
@@ -2127,7 +2574,7 @@
 									{/each}
 								</div>
 							{:else}
-								<p class="text-[11px]" style="color: var(--ink-muted);">Bisa pilih beberapa kali sebelum upload.</p>
+								<p class="text-[11px]" style="color: var(--ink-muted);">Bisa pilih beberapa kali sebelum upload (maks. {ORDER_FILE_LIMITS.photo} foto).</p>
 							{/if}
 							<div class="flex justify-end gap-1.5">
 								<button type="button" disabled={busyAction !== null} onclick={() => { showAddPhoto = false; addPhotoSelected = []; }} class="btn-ghost text-[11px] py-1 px-2.5">
@@ -2147,7 +2594,7 @@
 					{/if}
 
 					{#if photoFiles.length === 0}
-						<p class="text-xs" style="color: var(--ink-muted);">Belum ada foto kegiatan. Klik <strong>+ Tambah Foto</strong> bila klien mengirim dokumentasi.</p>
+						<p class="text-xs" style="color: var(--ink-muted);">Belum ada foto dokumentasi. Klik <strong>+ Tambah Foto</strong> bila klien mengirim dokumentasi.</p>
 					{:else}
 						<div class="grid grid-cols-2 gap-2.5">
 							{#each photoFiles as f (f.id)}
@@ -2181,7 +2628,143 @@
 					{/if}
 				</div>
 
-				<!-- 1B. Dokumen Mentah · Bahan Teks / Word -->
+				<!-- 1B. Scan Dokumen · PDF / Gambar Hasil Scan -->
+				<div class="paper-card p-5 space-y-3">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<div class="flex flex-wrap items-center gap-1.5">
+							<span class="h-6 w-6 rounded-lg inline-flex items-center justify-center bg-violet-500/15 text-violet-700 dark:text-violet-300 shrink-0">
+								<FileScan class="h-3.5 w-3.5" />
+							</span>
+							<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-primary);">
+								Scan Dokumen ({scannedDocFiles.length}/{ORDER_FILE_LIMITS.scanned_doc})
+							</h3>
+							<span class="rounded bg-violet-500/15 text-violet-700 dark:text-violet-300 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.05em]">
+								Hasil Scan
+							</span>
+						</div>
+						<button
+							type="button"
+							disabled={busyAction !== null || (!showAddScan && scannedDocFiles.length >= ORDER_FILE_LIMITS.scanned_doc)}
+							onclick={() => (showAddScan = !showAddScan)}
+							class="btn-ghost text-[11px] py-1 px-2"
+						>
+							{#if showAddScan}
+								<X class="h-3 w-3" />
+								Tutup
+							{:else if scannedDocFiles.length >= ORDER_FILE_LIMITS.scanned_doc}
+								Penuh
+							{:else}
+								<Plus class="h-3 w-3" />
+								Tambah
+							{/if}
+						</button>
+					</div>
+
+					{#if showAddScan}
+						<div class="rounded-xl border p-3 space-y-2.5 text-xs border-violet-500/35 bg-violet-500/5">
+							<div class="flex flex-wrap items-center justify-between gap-2">
+								<span class="text-[10px] font-bold uppercase tracking-[0.06em] text-violet-700 dark:text-violet-300">
+									.pdf / gambar hasil scan · sisa {remainingSlotsForKind('scanned_doc')}
+								</span>
+								<label class="btn-ghost text-[11px] py-1 px-2.5 {busyAction !== null || addScanSelected.length >= remainingSlotsForKind('scanned_doc') ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
+									<Plus class="h-3 w-3" />
+									{addScanSelected.length >= remainingSlotsForKind('scanned_doc') ? 'Slot Penuh' : 'Pilih Scan'}
+									<input
+										type="file"
+										multiple
+										disabled={busyAction !== null || addScanSelected.length >= remainingSlotsForKind('scanned_doc')}
+										accept={acceptForKind('scanned_doc')}
+										onchange={(e) => handleDomainFilePick('scanned_doc', e)}
+										class="hidden"
+									/>
+								</label>
+							</div>
+							{#if addScanSelected.length > 0}
+								<div class="flex flex-wrap gap-1.5">
+									{#each addScanSelected as sf, idx (`sc-${sf.name}-${sf.size}-${sf.lastModified}`)}
+										<span class="inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-semibold max-w-full" style="border-color: var(--border-hairline); background-color: var(--bg-surface); color: var(--ink-primary);">
+											<span class="truncate max-w-[150px]">{sf.name}</span>
+											<button type="button" disabled={busyAction !== null} onclick={() => removeDomainSelected('scanned_doc', idx)} class="hover:opacity-75 cursor-pointer disabled:opacity-40" style="color: var(--ink-muted);" aria-label="Hapus {sf.name}">
+												<X class="h-3 w-3" />
+											</button>
+										</span>
+									{/each}
+								</div>
+							{:else}
+								<p class="text-[11px]" style="color: var(--ink-muted);">Upload PDF atau foto hasil scan dokumen (maks. {ORDER_FILE_LIMITS.scanned_doc} file).</p>
+							{/if}
+							<div class="flex justify-end gap-1.5">
+								<button type="button" disabled={busyAction !== null} onclick={() => { showAddScan = false; addScanSelected = []; }} class="btn-ghost text-[11px] py-1 px-2.5">
+									Batal
+								</button>
+								<button
+									type="button"
+									disabled={busyAction !== null || addScanSelected.length === 0}
+									onclick={() => handleAddDomainFiles('scanned_doc')}
+									class="btn-cobalt text-[11px] py-1 px-3"
+								>
+									<Upload class="h-3 w-3" />
+									{busyAction === 'add-scanned_doc' ? 'Mengunggah...' : `Upload (${addScanSelected.length})`}
+								</button>
+							</div>
+						</div>
+					{/if}
+
+					{#if scannedDocFiles.length === 0}
+						<p class="text-xs" style="color: var(--ink-muted);">Belum ada file scan dokumen (lembar pengesahan, surat tugas, daftar hadir, dll).</p>
+					{:else}
+						<div class="space-y-2">
+							{#each scannedDocFiles as f (f.id)}
+								<div class="rounded-xl border p-2.5 space-y-2 text-xs" style="border-color: var(--border-hairline); background-color: var(--bg-elevated);">
+									{#if f.mime_type.startsWith('image/')}
+										<a href={f.url} target="_blank" rel="noopener noreferrer" class="flex items-center gap-2.5 hover:opacity-85 transition-opacity" title="Buka {f.filename}">
+											<img src={f.url} alt={f.filename} class="w-12 h-12 rounded-lg object-cover shrink-0 bg-slate-100 dark:bg-slate-900 border" style="border-color: var(--border-hairline);" loading="lazy" />
+											<div class="min-w-0 flex-1">
+												<p class="font-bold truncate" style="color: var(--ink-primary);" title={f.filename}>{f.filename}</p>
+												<div class="flex items-center gap-1.5 mt-0.5">
+													<span class="text-[11px]" style="color: var(--ink-muted);">{formatBytes(f.size_bytes)}</span>
+													<span class="uppercase font-mono text-[9.5px] shrink-0 px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-700 dark:text-violet-300">
+														{fileKindLabel(f.file_kind)}
+													</span>
+												</div>
+											</div>
+										</a>
+									{:else}
+										<a href={f.url} target="_blank" rel="noopener noreferrer" class="block hover:opacity-80 transition-opacity">
+											<div class="flex items-center justify-between gap-2">
+												<span class="font-bold truncate" style="color: var(--ink-primary);" title={f.filename}>{f.filename}</span>
+												<span class="uppercase font-mono text-[9.5px] shrink-0 px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-700 dark:text-violet-300">
+													{fileKindLabel(f.file_kind)}
+												</span>
+											</div>
+											<p class="text-[11px] mt-0.5" style="color: var(--ink-muted);">{formatBytes(f.size_bytes)}</p>
+										</a>
+									{/if}
+									<div class="flex items-center justify-end gap-1.5 pt-1 border-t" style="border-color: var(--border-hairline);">
+										{#if confirmDeleteFileId === f.id}
+											<span class="text-[10.5px] font-bold mr-auto" style="color: var(--danger);">Hapus file?</span>
+											<button type="button" disabled={busyAction !== null} onclick={() => (confirmDeleteFileId = null)} class="btn-ghost text-[10.5px] py-0.5 px-2">Batal</button>
+											<button type="button" disabled={busyAction !== null} onclick={() => handleDeleteClientFile(f.id, f.filename)} class="btn-danger text-[10.5px] py-0.5 px-2">
+												{busyAction === `del-file-${f.id}` ? 'Hapus...' : 'Ya'}
+											</button>
+										{:else}
+											<button type="button" disabled={busyAction !== null} onclick={() => triggerReplaceFile(f.id, f.file_kind)} class="btn-ghost text-[10.5px] py-0.5 px-2">
+												<RefreshCw class="h-3 w-3 {busyAction === `replace-${f.id}` ? 'animate-spin' : ''}" />
+												{busyAction === `replace-${f.id}` ? 'Ganti...' : 'Ganti'}
+											</button>
+											<button type="button" disabled={busyAction !== null} onclick={() => (confirmDeleteFileId = f.id)} class="btn-ghost text-[10.5px] py-0.5 px-2" style="color: var(--danger); border-color: var(--danger-border);">
+												<Trash2 class="h-3 w-3" />
+												Hapus
+											</button>
+										{/if}
+									</div>
+								</div>
+							{/each}
+						</div>
+					{/if}
+				</div>
+
+				<!-- 1C. Dokumen Mentah · Bahan Teks / Word -->
 				<div class="paper-card p-5 space-y-3">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<div class="flex flex-wrap items-center gap-1.5">
@@ -2189,7 +2772,7 @@
 								<FileText class="h-3.5 w-3.5" />
 							</span>
 							<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-primary);">
-								Dokumen Mentah ({rawDocxFiles.length})
+								Dokumen Mentah ({rawDocxFiles.length}/{ORDER_FILE_LIMITS.raw_docx})
 							</h3>
 							<span class="rounded bg-[#2563EB]/12 text-[#2563EB] px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.05em]">
 								Bahan Teks
@@ -2197,13 +2780,15 @@
 						</div>
 						<button
 							type="button"
-							disabled={busyAction !== null}
+							disabled={busyAction !== null || (!showAddDocx && rawDocxFiles.length >= ORDER_FILE_LIMITS.raw_docx)}
 							onclick={() => (showAddDocx = !showAddDocx)}
 							class="btn-ghost text-[11px] py-1 px-2"
 						>
 							{#if showAddDocx}
 								<X class="h-3 w-3" />
 								Tutup
+							{:else if rawDocxFiles.length >= ORDER_FILE_LIMITS.raw_docx}
+								Penuh
 							{:else}
 								<Plus class="h-3 w-3" />
 								Tambah
@@ -2215,15 +2800,15 @@
 						<div class="rounded-xl border p-3 space-y-2.5 text-xs" style="border-color: var(--accent-soft-border); background-color: var(--accent-soft);">
 							<div class="flex flex-wrap items-center justify-between gap-2">
 								<span class="text-[10px] font-bold uppercase tracking-[0.06em]" style="color: var(--accent-text);">
-									.docx / .txt / .md
+									.docx / .txt / .md · sisa {remainingSlotsForKind('raw_docx')}
 								</span>
-								<label class="btn-ghost text-[11px] py-1 px-2.5 {busyAction !== null ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
+								<label class="btn-ghost text-[11px] py-1 px-2.5 {busyAction !== null || addDocxSelected.length >= remainingSlotsForKind('raw_docx') ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
 									<Plus class="h-3 w-3" />
-									Pilih File
+									{addDocxSelected.length >= remainingSlotsForKind('raw_docx') ? 'Slot Penuh' : 'Pilih File'}
 									<input
 										type="file"
 										multiple
-										disabled={busyAction !== null}
+										disabled={busyAction !== null || addDocxSelected.length >= remainingSlotsForKind('raw_docx')}
 										accept={acceptForKind('raw_docx')}
 										onchange={(e) => handleDomainFilePick('raw_docx', e)}
 										class="hidden"
@@ -2298,7 +2883,7 @@
 					{/if}
 				</div>
 
-				<!-- 1C. Buku Panduan Format · Aturan Format -->
+				<!-- 1D. Buku Panduan Format · Aturan Format -->
 				<div class="paper-card p-5 space-y-3">
 					<div class="flex flex-wrap items-center justify-between gap-2">
 						<div class="flex flex-wrap items-center gap-1.5">
@@ -2306,7 +2891,7 @@
 								<BookOpen class="h-3.5 w-3.5" />
 							</span>
 							<h3 class="text-[11px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-primary);">
-								Buku Panduan ({guidelineFiles.length})
+								Buku Panduan ({guidelineFiles.length}/{ORDER_FILE_LIMITS.guideline})
 							</h3>
 							<span class="rounded bg-amber-500/15 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 text-[9px] font-extrabold uppercase tracking-[0.05em]">
 								Aturan Format
@@ -2314,13 +2899,15 @@
 						</div>
 						<button
 							type="button"
-							disabled={busyAction !== null}
+							disabled={busyAction !== null || (!showAddGuideline && guidelineFiles.length >= ORDER_FILE_LIMITS.guideline)}
 							onclick={() => (showAddGuideline = !showAddGuideline)}
 							class="btn-ghost text-[11px] py-1 px-2"
 						>
 							{#if showAddGuideline}
 								<X class="h-3 w-3" />
 								Tutup
+							{:else if guidelineFiles.length >= ORDER_FILE_LIMITS.guideline}
+								Penuh
 							{:else}
 								<Plus class="h-3 w-3" />
 								Tambah
@@ -2332,15 +2919,15 @@
 						<div class="rounded-xl border p-3 space-y-2.5 text-xs border-amber-500/35 bg-amber-500/5">
 							<div class="flex flex-wrap items-center justify-between gap-2">
 								<span class="text-[10px] font-bold uppercase tracking-[0.06em] text-amber-700 dark:text-amber-300">
-									.pdf / .docx / .txt / gambar
+									.pdf / .docx / .txt / gambar · sisa {remainingSlotsForKind('guideline')}
 								</span>
-								<label class="btn-ghost text-[11px] py-1 px-2.5 {busyAction !== null ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
+								<label class="btn-ghost text-[11px] py-1 px-2.5 {busyAction !== null || addGuidelineSelected.length >= remainingSlotsForKind('guideline') ? 'opacity-50 pointer-events-none' : 'cursor-pointer'}">
 									<Plus class="h-3 w-3" />
-									Pilih Panduan
+									{addGuidelineSelected.length >= remainingSlotsForKind('guideline') ? 'Slot Penuh' : 'Pilih Panduan'}
 									<input
 										type="file"
 										multiple
-										disabled={busyAction !== null}
+										disabled={busyAction !== null || addGuidelineSelected.length >= remainingSlotsForKind('guideline')}
 										accept={acceptForKind('guideline')}
 										onchange={(e) => handleDomainFilePick('guideline', e)}
 										class="hidden"
@@ -2408,6 +2995,134 @@
 												Hapus
 											</button>
 										{/if}
+									</div>
+								</div>
+							{/each}
+						</div>
+					{/if}
+				</div>
+
+				<!-- 1b. Divisi Scout · Data Perusahaan / Instansi -->
+				<div id="scout-intel" class="paper-card p-5 space-y-3 scroll-mt-6">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<div class="flex items-center gap-2 min-w-0">
+							<DivisionIcon division="scout" size="sm" badge />
+							<div class="min-w-0">
+								<h3 class="text-[11px] font-bold uppercase tracking-[0.08em] truncate" style="color: var(--ink-muted);">
+									Divisi Scout ({orderScoutRequests.length})
+								</h3>
+								<p class="text-[10.5px] truncate" style="color: var(--ink-faint);">
+									Scrape &amp; riset profil perusahaan klien
+								</p>
+							</div>
+						</div>
+						<button type="button" onclick={openScoutModal} class="btn-ghost text-[11px] py-1 px-2">
+							<Plus class="h-3 w-3" />
+							Minta Cari
+						</button>
+					</div>
+
+					{#if orderScoutRequests.length === 0}
+						<p class="text-xs rounded-xl border border-dashed p-3" style="border-color: var(--border-strong); color: var(--ink-faint);">
+							Belum ada request ke Divisi Scout untuk order ini. Klik <strong>Minta Cari</strong> bila profil, alamat, atau visi-misi instansi belum lengkap.
+						</p>
+					{:else}
+						<div class="space-y-2.5">
+							{#each orderScoutRequests as req (req.id)}
+								<div class="rounded-xl border p-3 space-y-2" style="border-color: var(--border-hairline); background-color: var(--bg-subtle);">
+									<div class="flex items-start justify-between gap-2">
+										<div class="min-w-0">
+											<p class="text-xs font-extrabold truncate" style="color: var(--ink-primary);">
+												{req.company_name}
+											</p>
+											{#if req.location_hint}
+												<p class="text-[10.5px] truncate" style="color: var(--ink-muted);">
+													{req.location_hint}
+												</p>
+											{/if}
+										</div>
+										<span
+											class="shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.04em]"
+											style="background-color: {(SCOUT_STATUS_META[req.status] ?? SCOUT_STATUS_META.pending).bg}; color: {(SCOUT_STATUS_META[req.status] ?? SCOUT_STATUS_META.pending).text}; border-color: {(SCOUT_STATUS_META[req.status] ?? SCOUT_STATUS_META.pending).border};"
+										>
+											{(SCOUT_STATUS_META[req.status] ?? SCOUT_STATUS_META.pending).label}
+										</span>
+									</div>
+
+									{#if req.last_error && req.status === 'failed'}
+										<p class="text-[11px] rounded-lg px-2 py-1.5" style="background-color: var(--danger-soft); color: var(--danger);">
+											{req.last_error}
+										</p>
+									{/if}
+
+									{#if req.result_profile}
+										<div class="space-y-1 text-[11px] rounded-lg border p-2.5" style="border-color: var(--border-hairline); background-color: var(--bg-elevated); color: var(--ink-secondary);">
+											{#if req.result_profile.industry}
+												<p><strong style="color: var(--ink-primary);">Bidang:</strong> {req.result_profile.industry}</p>
+											{/if}
+											{#if req.result_profile.address}
+												<p><strong style="color: var(--ink-primary);">Alamat:</strong> {req.result_profile.address}</p>
+											{/if}
+											{#if req.result_profile.overview}
+												<p class="line-clamp-3">{req.result_profile.overview}</p>
+											{/if}
+											{#if req.result_profile.vision}
+												<p class="line-clamp-2"><strong style="color: var(--ink-primary);">Visi:</strong> {req.result_profile.vision}</p>
+											{/if}
+											{#if req.result_profile.org_structure}
+												<p class="line-clamp-2"><strong style="color: var(--ink-primary);">Struktur:</strong> {req.result_profile.org_structure}</p>
+											{/if}
+											{#if req.sources.length > 0}
+												<a
+													href={req.sources[0].url}
+													target="_blank"
+													rel="noopener noreferrer"
+													class="inline-flex items-center gap-1 font-semibold underline pt-0.5"
+													style="color: #0284C7;"
+												>
+													<ExternalLink class="h-3 w-3" />
+													{req.sources[0].title || 'Lihat Sumber'}
+												</a>
+											{/if}
+										</div>
+									{/if}
+
+									<div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+										<span class="text-[10px]" style="color: var(--ink-faint);">
+											{formatRelativeTime(req.updated_at)}
+											{#if req.applied_to_order_at}
+												· <strong style="color: #059669;">Diterapkan</strong>
+											{/if}
+										</span>
+										<div class="flex items-center gap-1.5">
+											{#if req.status === 'pending' || req.status === 'failed'}
+												<button
+													type="button"
+													onclick={() => handleRunOrderScout(req)}
+													disabled={busyAction !== null}
+													class="btn-cobalt text-[11px] py-1 px-2.5"
+												>
+													<Play class="h-3 w-3" />
+													{busyAction === `scout-run-${req.id}` ? 'Scraping...' : 'Jalankan Scrape'}
+												</button>
+											{:else if req.status === 'completed'}
+												<button
+													type="button"
+													onclick={() => handleApplyOrderScout(req)}
+													disabled={busyAction !== null}
+													class="btn-ghost text-[11px] py-1 px-2.5 font-bold"
+													style="color: #059669; border-color: rgba(16, 185, 129, 0.35);"
+												>
+													{#if req.applied_to_order_at}
+														<RefreshCw class="h-3 w-3" />
+														{busyAction === `scout-apply-${req.id}` ? 'Menerapkan...' : 'Terapkan Ulang'}
+													{:else}
+														<CheckCircle2 class="h-3 w-3" />
+														{busyAction === `scout-apply-${req.id}` ? 'Menerapkan...' : 'Terapkan ke Catatan'}
+													{/if}
+												</button>
+											{/if}
+										</div>
 									</div>
 								</div>
 							{/each}
@@ -2533,6 +3248,248 @@
 		</div>
 	{/if}
 </div>
+
+{#if showPriceModal && order}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/60 backdrop-blur-xs">
+		<div class="paper-card w-full max-w-xl max-h-[90vh] overflow-y-auto p-6 space-y-4" role="dialog" aria-modal="true" aria-labelledby="price-modal-title">
+			<div class="flex items-start justify-between gap-3">
+				<div>
+					<h2 id="price-modal-title" class="text-base font-extrabold" style="color: var(--ink-primary);">
+						Tweak Harga — {order.order_code}
+					</h2>
+					<p class="text-xs mt-0.5" style="color: var(--ink-muted);">
+						{order.client_name} · {order.report_type.toUpperCase()} · {order.package_type === 'paket_lengkap' ? 'Paket Lengkap' : 'Paket Rapi'}
+					</p>
+				</div>
+				<button type="button" onclick={() => (showPriceModal = false)} class="btn-ghost p-1.5" aria-label="Tutup">
+					<X class="h-4 w-4" />
+				</button>
+			</div>
+
+			<form onsubmit={handleSavePriceTweak} class="space-y-4">
+				<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+					<label class="block space-y-1">
+						<span class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">Estimasi Halaman</span>
+						<input type="number" min="1" max="500" class="archival-input w-full text-sm font-mono" bind:value={priceEstimatedPages} required />
+					</label>
+					<label class="block space-y-1">
+						<span class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">Level Urgensi</span>
+						<select class="archival-input w-full text-sm" bind:value={priceUrgencyLevel}>
+							<option value="reguler">Reguler</option>
+							<option value="prioritas">Prioritas</option>
+							<option value="express">Express</option>
+						</select>
+					</label>
+				</div>
+
+				<!-- Quick Direct Total Override -->
+				<div class="rounded-xl border p-3 flex flex-col sm:flex-row sm:items-end gap-2.5" style="border-color: var(--accent-soft-border); background-color: var(--accent-soft);">
+					<label class="block flex-1 space-y-1">
+						<span class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--accent-text);">
+							Atur Total Final Langsung (IDR)
+						</span>
+						<input type="number" min="0" step="1000" class="archival-input w-full font-mono text-sm" bind:value={priceDirectTotal} />
+					</label>
+					<button type="button" onclick={applyDirectTotalOverride} class="btn-cobalt text-xs py-2 px-3 shrink-0">
+						Terapkan Selisih
+					</button>
+				</div>
+
+				<!-- Breakdown Editor -->
+				<div class="space-y-2">
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<span class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+							Rincian Biaya ({priceBreakdown.length} baris)
+						</span>
+						<div class="flex items-center gap-1.5">
+							<button type="button" onclick={() => addPriceRow('item')} class="btn-ghost text-[11px] py-1 px-2">
+								<Plus class="h-3 w-3" />
+								Tambah Item
+							</button>
+							<button type="button" onclick={() => addPriceRow('discount')} class="btn-ghost text-[11px] py-1 px-2">
+								<Plus class="h-3 w-3" />
+								Tambah Diskon
+							</button>
+						</div>
+					</div>
+					<div class="space-y-2">
+						{#each priceBreakdown as row, idx (`price-row-${idx}`)}
+							<div class="flex items-center gap-2">
+								<input
+									type="text"
+									class="archival-input flex-1 text-xs py-1.5"
+									placeholder="Label biaya / diskon..."
+									bind:value={row.label}
+									required
+								/>
+								<input
+									type="number"
+									step="1000"
+									class="archival-input w-32 text-xs font-mono py-1.5 text-right"
+									bind:value={row.amount_idr}
+									required
+								/>
+								<button
+									type="button"
+									onclick={() => removePriceRow(idx)}
+									class="btn-ghost p-1.5 shrink-0"
+									aria-label="Hapus baris"
+									disabled={priceBreakdown.length <= 1}
+								>
+									<Trash2 class="h-3.5 w-3.5" />
+								</button>
+							</div>
+						{/each}
+					</div>
+					<div class="rounded-xl bg-[#0F172A] text-white px-4 py-3 flex items-center justify-between">
+						<span class="text-xs font-bold uppercase tracking-[0.06em] text-[#93C5FD]">Total Final</span>
+						<span class="text-lg font-mono font-extrabold text-[#FEF08A] tabular-nums">{formatIdr(priceTotalIdr)}</span>
+					</div>
+				</div>
+
+				<label class="block space-y-1">
+					<span class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">Catatan / Alasan Penyesuaian</span>
+					<input
+						type="text"
+						class="archival-input w-full text-xs"
+						bind:value={priceRationale}
+						placeholder="Mis. Diskon promo mahasiswa / penyesuaian kompleksitas tabel."
+					/>
+				</label>
+
+				<label class="flex items-start gap-2 text-xs cursor-pointer" style="color: var(--ink-secondary);">
+					<input type="checkbox" class="mt-0.5" bind:checked={priceSyncWaDraft} />
+					<span>Sinkronkan nominal baru ke <strong>Draft Balasan WA Awal</strong> (dan pending Inbox Permission quote jika masih menunggu ACC).</span>
+				</label>
+
+				<div class="flex justify-end gap-2 pt-1">
+					<button type="button" onclick={() => (showPriceModal = false)} class="btn-ghost text-xs">Batal</button>
+					<button type="submit" disabled={busyAction !== null} class="btn-cobalt text-xs">
+						<Save class="h-3.5 w-3.5" />
+						{busyAction === 'save-price' ? 'Menyimpan...' : 'Simpan Harga'}
+					</button>
+				</div>
+			</form>
+		</div>
+	</div>
+{/if}
+
+{#if showScoutModal && order}
+	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/60 backdrop-blur-xs">
+		<div class="paper-card w-full max-w-lg p-6 space-y-4" role="dialog" aria-modal="true" aria-labelledby="scout-modal-title">
+			<div class="flex items-start justify-between gap-3">
+				<div class="flex items-center gap-2.5 min-w-0">
+					<DivisionIcon division="scout" size="sm" badge />
+					<div class="min-w-0">
+						<h2 id="scout-modal-title" class="text-base font-extrabold" style="color: var(--ink-primary);">
+							Minta Divisi Scout Cari Data Perusahaan
+						</h2>
+						<p class="text-xs mt-0.5 truncate" style="color: var(--ink-muted);">
+							Order {order.order_code} · {order.client_name}
+						</p>
+					</div>
+				</div>
+				<button
+					type="button"
+					onclick={() => (showScoutModal = false)}
+					class="btn-ghost p-1.5"
+					aria-label="Tutup"
+				>
+					<X class="h-4 w-4" />
+				</button>
+			</div>
+
+			<div class="space-y-3">
+				<label class="block space-y-1">
+					<span class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+						Nama Perusahaan / Instansi <span style="color: var(--danger);">*</span>
+					</span>
+					<input
+						type="text"
+						class="archival-input w-full text-sm"
+						bind:value={scoutCompanyName}
+						placeholder="PT Telkom Indonesia Tbk / RSUD Dr. Soetomo"
+					/>
+				</label>
+
+				<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+					<label class="block space-y-1">
+						<span class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+							URL Website (Opsional)
+						</span>
+						<input
+							type="url"
+							class="archival-input w-full text-xs"
+							bind:value={scoutCompanyUrl}
+							placeholder="https://perusahaan.co.id"
+						/>
+					</label>
+
+					<label class="block space-y-1">
+						<span class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+							Kota / Wilayah (Opsional)
+						</span>
+						<input
+							type="text"
+							class="archival-input w-full text-xs"
+							bind:value={scoutLocationHint}
+							placeholder="Bandung, Jawa Barat"
+						/>
+					</label>
+				</div>
+
+				<label class="block space-y-1">
+					<span class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+						Prioritas
+					</span>
+					<select class="archival-input w-full text-xs" bind:value={scoutPriority}>
+						<option value="normal">Normal (Antrean Reguler)</option>
+						<option value="urgent">Urgent (Prioritas Teratas)</option>
+					</select>
+				</label>
+
+				<label class="block space-y-1">
+					<span class="text-[11px] font-bold uppercase tracking-[0.06em]" style="color: var(--ink-muted);">
+						Catatan / Data Tambahan yang Dibutuhkan (Opsional)
+					</span>
+					<textarea
+						rows="3"
+						class="archival-input w-full text-xs"
+						bind:value={scoutNotes}
+						placeholder="Mis. Tolong fokus cari sejarah singkat, alamat kantor cabang, dan visi misi terbaru untuk BAB II."
+					></textarea>
+				</label>
+			</div>
+
+			<div class="rounded-xl border p-3 text-[11px]" style="border-color: rgba(2, 132, 199, 0.25); background-color: rgba(2, 132, 199, 0.06); color: var(--ink-secondary);">
+				Hasil Scout langsung tersedia untuk Workers tanpa menunggu Inbox Permission — klik <strong>Terapkan ke Catatan</strong> saat selesai untuk memperbarui Source of Truth.
+			</div>
+
+			<div class="flex flex-wrap justify-end gap-2 pt-1">
+				<button type="button" onclick={() => (showScoutModal = false)} class="btn-ghost text-xs">
+					Batal
+				</button>
+				<button
+					type="button"
+					onclick={() => submitOrderScout(false)}
+					disabled={busyAction !== null}
+					class="btn-ghost text-xs font-bold"
+				>
+					{busyAction === 'scout-create' ? 'Mengirim...' : 'Kirim ke Antrean Scout'}
+				</button>
+				<button
+					type="button"
+					onclick={() => submitOrderScout(true)}
+					disabled={busyAction !== null}
+					class="btn-cobalt text-xs"
+				>
+					<Radar class="h-3.5 w-3.5" />
+					{busyAction === 'scout-create-run' ? 'Scraping...' : 'Kirim & Scrape Sekarang'}
+				</button>
+			</div>
+		</div>
+	</div>
+{/if}
 
 {#if showStateModal && order}
 	<div class="fixed inset-0 z-50 flex items-center justify-center p-4 bg-[#0F172A]/60 backdrop-blur-xs">

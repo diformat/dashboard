@@ -10,9 +10,9 @@ use crate::{
     models::{
         AnonymizationReport, DraftChapter, DraftSubsection, ExtractedGuideline,
         FollowupMissingItemDto, FollowupMissingSummaryDto, IdeaType, MarginCm, OrderDto,
-        OrderRevisionDto, OrderStatus, OutlineChapter, OutlineSubsection, PackageType,
-        QaChapterCheck, QaChecklistItem, QaIssue, QaReport, QuoteBreakdownItem, QuoteEstimate,
-        ReportType,
+        OrderPricingConfig, OrderRevisionDto, OrderStatus, OutlineChapter, OutlineSubsection,
+        PackageType, QaChapterCheck, QaChecklistItem, QaIssue, QaReport, QuoteBreakdownItem,
+        QuoteEstimate, ReportType,
     },
 };
 
@@ -20,6 +20,8 @@ pub struct OrderAgentInput<'a> {
     pub order_code: &'a str,
     pub client_name: &'a str,
     pub client_wa: &'a str,
+    pub major: &'a str,
+    pub institution_name: &'a str,
     pub report_type: ReportType,
     pub package_type: PackageType,
     pub deadline_at: &'a str,
@@ -80,6 +82,7 @@ struct LlmFlywheelOutput {
 pub async fn run_agent1_guideline_and_quote(
     config: &Config,
     input: &OrderAgentInput<'_>,
+    pricing: &OrderPricingConfig,
 ) -> Agent1Result {
     let mut guideline = extract_guideline_deterministic(input);
     let deterministic_missing = guideline.missing_materials.clone();
@@ -93,11 +96,19 @@ margin_cm {top,left,bottom,right}, paper_size, font_family, font_size, line_spac
 roman_sections[], arabic_start_chapter, required_chapters[], missing_materials[], wa_reply_draft. \
 Jika missing_materials tidak kosong, WA draft WAJIB mencantumkan kekurangan tersebut dan DILARANG menulis 'udah lengkap' atau 'sudah lengkap'. \
 DILARANG memakai kata 'joki'. Gunakan bahasa Indonesia santai & suportif (lu/kita).";
+        let mut meta_lines = String::new();
+        if !input.major.trim().is_empty() {
+            meta_lines.push_str(&format!("\nJurusan/Prodi: {}", input.major.trim()));
+        }
+        if !input.institution_name.trim().is_empty() {
+            meta_lines.push_str(&format!("\nInstansi: {}", input.institution_name.trim()));
+        }
         let usr = format!(
-            "Order: {}\nJenis: {}\nPaket: {}\nGuideline:\n{}\nCatatan:\n{}\nJumlah foto: {}\nAda docx mentah: {}",
+            "Order: {}\nJenis: {}\nPaket: {}{}\nGuideline:\n{}\nCatatan:\n{}\nJumlah foto: {}\nAda docx mentah: {}",
             input.order_code,
             input.report_type.label(),
             input.package_type.label(),
+            meta_lines,
             truncate_chars(input.guideline_text, 4000),
             truncate_chars(input.raw_notes, 2000),
             input.photo_filenames.len(),
@@ -148,7 +159,7 @@ DILARANG memakai kata 'joki'. Gunakan bahasa Indonesia santai & suportif (lu/kit
         }
     }
 
-    let quote = calculate_quote(input, &guideline);
+    let quote = calculate_quote_with_config(input, &guideline, pricing);
     let ctx = WaDraftContext {
         order_code: input.order_code,
         client_name: input.client_name,
@@ -506,9 +517,17 @@ pub fn calculate_quote(
     input: &OrderAgentInput<'_>,
     guideline: &ExtractedGuideline,
 ) -> QuoteEstimate {
+    calculate_quote_with_config(input, guideline, &OrderPricingConfig::default())
+}
+
+pub fn calculate_quote_with_config(
+    input: &OrderAgentInput<'_>,
+    guideline: &ExtractedGuideline,
+    pricing: &OrderPricingConfig,
+) -> QuoteEstimate {
     let base_price_idr: i64 = match input.package_type {
-        PackageType::PaketRapi => 45_000,
-        PackageType::PaketLengkap => 120_000,
+        PackageType::PaketRapi => pricing.paket_rapi_base_idr,
+        PackageType::PaketLengkap => pricing.paket_lengkap_base_idr,
     };
 
     let combined_words = input.raw_notes.split_whitespace().count()
@@ -517,24 +536,33 @@ pub fn calculate_quote(
     let content_pages = (combined_words as i64 / 220).max(0);
     let estimated_pages = (base_pages + content_pages).clamp(10, 120);
 
-    let extra_page_tiers = ((estimated_pages - 20).max(0) + 9) / 10;
-    let extra_chapters = (guideline.required_chapters.len() as i64 - 5).max(0);
-    let complexity_fee_idr = (extra_page_tiers * 15_000) + (extra_chapters * 10_000);
+    let step = pricing.extra_page_step.max(1);
+    let extra_page_tiers =
+        ((estimated_pages - pricing.base_pages_included).max(0) + (step - 1)) / step;
+    let extra_chapters =
+        (guideline.required_chapters.len() as i64 - pricing.base_chapters_included).max(0);
+    let complexity_fee_idr = (extra_page_tiers * pricing.extra_page_fee_idr)
+        + (extra_chapters * pricing.extra_chapter_fee_idr);
 
     let hours_left = DateTime::parse_from_rfc3339(input.deadline_at)
         .map(|dt| (dt.with_timezone(&Utc) - Utc::now()).num_hours())
         .unwrap_or(120);
 
-    let (urgency_level, urgency_multiplier) = if hours_left <= 24 {
-        ("express".to_string(), 0.50)
-    } else if hours_left <= 72 {
-        ("prioritas".to_string(), 0.25)
+    let (urgency_level, urgency_multiplier) = if hours_left <= pricing.express_max_hours {
+        ("express".to_string(), pricing.express_multiplier.max(0.0))
+    } else if hours_left <= pricing.priority_max_hours {
+        (
+            "prioritas".to_string(),
+            pricing.priority_multiplier.max(0.0),
+        )
     } else {
         ("reguler".to_string(), 0.0)
     };
 
     let subtotal = base_price_idr + complexity_fee_idr;
-    let urgency_fee_idr = (((subtotal as f64) * urgency_multiplier) / 1000.0).round() as i64 * 1000;
+    let unit = pricing.rounding_unit_idr.max(1);
+    let urgency_fee_idr =
+        (((subtotal as f64) * urgency_multiplier) / (unit as f64)).round() as i64 * unit;
     let total_price_idr = subtotal + urgency_fee_idr;
 
     let mut breakdown = vec![QuoteBreakdownItem {
@@ -1584,6 +1612,8 @@ pub fn compute_order_followup_missing(
                 order_code: &order.order_code,
                 client_name: &order.client_name,
                 client_wa: &order.client_wa,
+                major: &order.major,
+                institution_name: &order.institution_name,
                 report_type: order.report_type,
                 package_type: order.package_type,
                 deadline_at: &order.deadline_at,
@@ -1923,9 +1953,17 @@ pub async fn run_agent2_outline(
         let sys = "Kamu adalah Agent 2 (Outline Architect) untuk diformat.id. \
 Susun outline JSON array Vec<OutlineChapter>: {number, title, numbering_type ('roman'|'arabic'), subsections:[{title, bullet_points[], needs_confirmation_items[]}]}. \
 DILARANG mengarang fakta kegiatan yang tidak ada di input klien; taruh kekurangannya di needs_confirmation_items. DILARANG memakai kata 'joki'.";
+        let mut meta_lines = String::new();
+        if !input.major.trim().is_empty() {
+            meta_lines.push_str(&format!("\nJurusan/Prodi: {}", input.major.trim()));
+        }
+        if !input.institution_name.trim().is_empty() {
+            meta_lines.push_str(&format!("\nInstansi: {}", input.institution_name.trim()));
+        }
         let usr = format!(
-            "Jenis: {}\nRoman sections: {:?}\nRequired chapters: {:?}\nCatatan klien:\n{}\nTeks docx mentah:\n{}\nFoto: {:?}",
+            "Jenis: {}{}\nRoman sections: {:?}\nRequired chapters: {:?}\nCatatan klien:\n{}\nTeks docx mentah:\n{}\nFoto: {:?}",
             input.report_type.label(),
+            meta_lines,
             guideline.roman_sections,
             guideline.required_chapters,
             truncate_chars(input.raw_notes, 3500),
@@ -2134,9 +2172,17 @@ pub async fn run_agent2_draft_sections(
 Ubah outline yang sudah di-approve menjadi JSON array Vec<DraftChapter>: {number, title, numbering_type, subsections:[{title, paragraphs[]}]}. \
 ATURAN KERAS: DILARANG MENGARANG fakta, tanggal, nama tempat, angka anggaran, atau aktivitas yang tidak ada di input klien! \
 Untuk setiap fakta yang belum tersedia, tulis persis '[PERLU KONFIRMASI KLIEN: <penjelasan singkat>]'. DILARANG memakai kata 'joki'.";
+        let mut meta_lines = String::new();
+        if !input.major.trim().is_empty() {
+            meta_lines.push_str(&format!("\nJurusan/Prodi: {}", input.major.trim()));
+        }
+        if !input.institution_name.trim().is_empty() {
+            meta_lines.push_str(&format!("\nInstansi: {}", input.institution_name.trim()));
+        }
         let usr = format!(
-            "Panduan: {}\nOutline:\n{}\nCatatan asli klien:\n{}\nTeks docx mentah:\n{}\nFoto: {:?}",
+            "Panduan: {}{}\nOutline:\n{}\nCatatan asli klien:\n{}\nTeks docx mentah:\n{}\nFoto: {:?}",
             serde_json::to_string(guideline).unwrap_or_default(),
+            meta_lines,
             serde_json::to_string(outline).unwrap_or_default(),
             truncate_chars(input.raw_notes, 4500),
             truncate_chars(input.raw_docx_extracted_text, 3500),
@@ -2488,6 +2534,7 @@ pub async fn run_flywheel_anonymizer(
     order_code: &str,
     client_name: &str,
     client_wa: &str,
+    institution_name: &str,
     report_type: ReportType,
     raw_notes: &str,
     guideline: Option<&ExtractedGuideline>,
@@ -2524,7 +2571,7 @@ pub async fn run_flywheel_anonymizer(
 
     // Scrub raw notes FIRST so PII never even gets sent to an external LLM!
     let (scrubbed_notes, mut categories, mut replacements) =
-        scrub_pii(raw_notes, client_name, client_wa);
+        scrub_pii_with_institution(raw_notes, client_name, client_wa, institution_name);
 
     let mut idea_type = if qa_report
         .map(|q| !q.typos.is_empty() || !q.term_consistency.is_empty())
@@ -2610,7 +2657,8 @@ DILARANG menyebut nama orang, sekolah/kampus, perusahaan, NIM/NIS, atau nomor WA
     let mut final_clean = true;
     let scrub_field = |text: &str, cats: &mut Vec<String>, reps: &mut usize| -> String {
         let cleaned = sanitize_forbidden_word(text);
-        let (out, c, r) = scrub_pii(&cleaned, client_name, client_wa);
+        let (out, c, r) =
+            scrub_pii_with_institution(&cleaned, client_name, client_wa, institution_name);
         for cat in c {
             if !cats.contains(&cat) {
                 cats.push(cat);
@@ -2670,7 +2718,9 @@ DILARANG menyebut nama orang, sekolah/kampus, perusahaan, NIM/NIS, atau nomor WA
     )
     .to_lowercase();
     let lower_name = client_name.trim().to_lowercase();
+    let lower_inst = institution_name.trim().to_lowercase();
     if (!lower_name.is_empty() && lower_name.len() >= 3 && combined_check.contains(&lower_name))
+        || (!lower_inst.is_empty() && lower_inst.len() >= 3 && combined_check.contains(&lower_inst))
         || (!client_wa.trim().is_empty() && combined_check.contains(client_wa.trim()))
         || (!order_code.trim().is_empty() && combined_check.contains(&order_code.to_lowercase()))
     {
@@ -2700,6 +2750,27 @@ DILARANG menyebut nama orang, sekolah/kampus, perusahaan, NIM/NIS, atau nomor WA
             notes: "Seluruh nama klien, kontak WA, NIM/NIS, email, nama sekolah/kampus, dan instansi telah dihapus sebelum masuk ke Research & Ide.".to_string(),
         },
     }
+}
+
+fn scrub_pii_with_institution(
+    text: &str,
+    client_name: &str,
+    client_wa: &str,
+    institution_name: &str,
+) -> (String, Vec<String>, usize) {
+    let (mut out, mut categories, mut count) = scrub_pii(text, client_name, client_wa);
+    let trimmed_inst = institution_name.trim();
+    if trimmed_inst.chars().count() >= 3 {
+        let (next, n) = replace_case_insensitive(&out, trimmed_inst, "[INSTANSI]");
+        if n > 0 {
+            out = next;
+            count += n;
+            if !categories.iter().any(|c| c == "instansi") {
+                categories.push("instansi".to_string());
+            }
+        }
+    }
+    (out, categories, count)
 }
 
 /// Deterministic PII scrubber removing client name tokens, phone/WA numbers, emails,
@@ -3100,6 +3171,8 @@ PKL di PT Maju Jaya Teknologi dari SMKN 1 Bandung.";
             order_code: "DFMT-TEST",
             client_name: "Ani",
             client_wa: "081200001111",
+            major: "Teknik Komputer",
+            institution_name: "SMK Negeri 1 Contoh",
             report_type: ReportType::Pkl,
             package_type: PackageType::PaketLengkap,
             deadline_at: "2099-01-01T00:00:00Z",
@@ -3119,6 +3192,68 @@ PKL di PT Maju Jaya Teknologi dari SMKN 1 Bandung.";
         assert_eq!(g.font_family, "Arial");
         assert_eq!(g.font_size, 11.0);
         assert_eq!(g.line_spacing, 1.5);
+    }
+
+    #[test]
+    fn test_calculate_quote_with_custom_pricing() {
+        let deadline = (Utc::now() + chrono::Duration::hours(12)).to_rfc3339();
+        let input = OrderAgentInput {
+            order_code: "DF-PRICE",
+            client_name: "Bima",
+            client_wa: "081200002222",
+            major: "Sistem Informasi",
+            institution_name: "Universitas Contoh",
+            report_type: ReportType::Pkl,
+            package_type: PackageType::PaketLengkap,
+            deadline_at: &deadline,
+            raw_notes: "Catatan singkat kegiatan magang.",
+            guideline_text: "",
+            raw_docx_extracted_text: "",
+            photo_filenames: &[],
+            has_raw_docx: false,
+            has_guideline_file: false,
+        };
+        let guideline = ExtractedGuideline {
+            margin_cm: MarginCm {
+                top: 4.0,
+                left: 4.0,
+                bottom: 3.0,
+                right: 3.0,
+            },
+            paper_size: "A4".to_string(),
+            font_family: "Times New Roman".to_string(),
+            font_size: 12.0,
+            line_spacing: 1.5,
+            roman_sections: vec!["Kata Pengantar".to_string()],
+            arabic_start_chapter: "BAB I".to_string(),
+            required_chapters: (1..=6).map(|n| format!("BAB {n}")).collect(),
+            missing_materials: vec![],
+        };
+        let cfg = OrderPricingConfig {
+            paket_rapi_base_idr: 65_000,
+            paket_lengkap_base_idr: 150_000,
+            base_pages_included: 20,
+            extra_page_step: 4,
+            extra_page_fee_idr: 12_000,
+            base_chapters_included: 5,
+            extra_chapter_fee_idr: 8_000,
+            express_max_hours: 24,
+            express_multiplier: 0.40,
+            priority_max_hours: 72,
+            priority_multiplier: 0.20,
+            rounding_unit_idr: 5_000,
+        };
+        // 6 chapters -> base_pages = 24, extra_page_tiers = ceil((24-20)/4) = 1 -> 12_000
+        // extra_chapters = 6-5 = 1 -> 8_000 => complexity_fee = 20_000
+        // subtotal = 150_000 + 20_000 = 170_000
+        // express (12h <= 24h) -> 170_000 * 0.40 = 68_000 -> rounded to 5_000 = 70_000
+        let quote = calculate_quote_with_config(&input, &guideline, &cfg);
+        assert_eq!(quote.base_price_idr, 150_000);
+        assert_eq!(quote.estimated_pages, 24);
+        assert_eq!(quote.complexity_fee_idr, 20_000);
+        assert_eq!(quote.urgency_level, "express");
+        assert_eq!(quote.urgency_fee_idr, 70_000);
+        assert_eq!(quote.total_price_idr, 240_000);
     }
 
     #[test]
@@ -3202,6 +3337,8 @@ PKL di PT Maju Jaya Teknologi dari SMKN 1 Bandung.";
             order_code: "DF-CONS-1",
             client_name: "Raka",
             client_wa: "081233334444",
+            major: "",
+            institution_name: "",
             report_type: ReportType::Pkl,
             package_type: PackageType::PaketLengkap,
             deadline_at: "2099-01-01T00:00:00Z",
@@ -3294,6 +3431,8 @@ PKL di PT Maju Jaya Teknologi dari SMKN 1 Bandung.";
             order_code: "DF-261231-TEST".to_string(),
             client_name: "Siti".to_string(),
             client_wa: "081234567890".to_string(),
+            major: String::new(),
+            institution_name: String::new(),
             report_type: ReportType::Pkl,
             package_type: PackageType::PaketLengkap,
             deadline_at: "2027-01-10T00:00:00Z".to_string(),

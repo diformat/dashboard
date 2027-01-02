@@ -18,6 +18,7 @@ pub mod openapi;
 pub mod orders;
 pub mod permissions;
 pub mod research;
+pub mod scout;
 pub mod telegram;
 pub mod workplace;
 
@@ -279,6 +280,7 @@ pub fn build_router(state: AppState) -> Router {
             get(instagram::get_meta_data_deletion_status),
         )
         // Public Client Intake
+        .route("/api/v1/public/pricing", get(orders::public_order_pricing))
         .route("/api/v1/public/orders", post(orders::public_create_order))
         .route(
             "/api/v1/public/orders/{order_code}",
@@ -286,6 +288,10 @@ pub fn build_router(state: AppState) -> Router {
         )
         // Orders & Document Production
         .route("/api/v1/orders/stats", get(orders::get_order_stats))
+        .route(
+            "/api/v1/orders/pricing-config",
+            get(orders::get_order_pricing_config).put(orders::update_order_pricing_config),
+        )
         .route(
             "/api/v1/orders",
             get(orders::list_orders).post(orders::create_order),
@@ -340,6 +346,52 @@ pub fn build_router(state: AppState) -> Router {
         .route(
             "/api/v1/orders/{id}/flywheel",
             post(orders::trigger_order_flywheel),
+        )
+        .route(
+            "/api/v1/orders/{id}/scout-company",
+            post(scout::request_order_company_scout),
+        )
+        .route(
+            "/api/v1/orders/{id}/scout-requests",
+            get(scout::list_order_scout_requests),
+        )
+        // Divisi Scout — Company Intel & Scraper
+        .route("/api/v1/scout/stats", get(scout::scout_stats))
+        .route(
+            "/api/v1/scout/requests",
+            get(scout::list_scout_requests).post(scout::create_scout_request),
+        )
+        .route(
+            "/api/v1/scout/requests/claim-next",
+            post(scout::claim_next_scout_request),
+        )
+        .route(
+            "/api/v1/scout/requests/{id}",
+            get(scout::get_scout_request).delete(scout::delete_scout_request),
+        )
+        .route(
+            "/api/v1/scout/requests/{id}/claim",
+            post(scout::claim_scout_request),
+        )
+        .route(
+            "/api/v1/scout/requests/{id}/submit",
+            post(scout::submit_scout_result),
+        )
+        .route(
+            "/api/v1/scout/requests/{id}/fail",
+            post(scout::fail_scout_request),
+        )
+        .route(
+            "/api/v1/scout/requests/{id}/release",
+            post(scout::release_scout_request),
+        )
+        .route(
+            "/api/v1/scout/requests/{id}/run",
+            post(scout::run_scout_request),
+        )
+        .route(
+            "/api/v1/scout/requests/{id}/apply-to-order",
+            post(scout::apply_scout_to_order),
         )
         // Research & Ide
         .route(

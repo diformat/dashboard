@@ -41,6 +41,7 @@
 		Palette,
 		PanelLeftClose,
 		PanelLeftOpen,
+		Radar,
 		RefreshCw,
 		Send,
 		ShieldCheck,
@@ -74,6 +75,7 @@
 	const isKantorActive = $derived(pathname.startsWith('/kantor'));
 	const isWorkersActive = $derived(pathname.startsWith('/orders'));
 	const isQaActive = $derived(pathname.startsWith('/qa'));
+	const isScoutActive = $derived(pathname.startsWith('/scout'));
 	const isDesignerActive = $derived(pathname === '/' || pathname.startsWith('/carousels'));
 	const isResearcherActive = $derived(pathname.startsWith('/research'));
 	const isMarketingActive = $derived(pathname.startsWith('/marketing'));
@@ -102,6 +104,9 @@
 		}
 		if (isQaActive) {
 			return { group: 'Divisi', current: 'QA · Dokumen Jadi' };
+		}
+		if (isScoutActive) {
+			return { group: 'Divisi', current: 'Scout · Company Intel' };
 		}
 		if (isResearcherActive) {
 			return { group: 'Divisi', current: 'Researcher' };
@@ -293,6 +298,19 @@
 					<FileCheck class="h-3.5 w-3.5 shrink-0" />
 					{#if !collapsed}
 						<span class="truncate">QA</span>
+					{/if}
+				</a>
+
+				<a
+					href="/scout"
+					class="sidebar-link {isScoutActive ? 'sidebar-link-active' : ''} {collapsed
+						? 'justify-center px-0'
+						: ''}"
+					title="Scout — Company Intel & Scraper"
+				>
+					<Radar class="h-3.5 w-3.5 shrink-0" />
+					{#if !collapsed}
+						<span class="truncate">Scout</span>
 					{/if}
 				</a>
 
@@ -538,6 +556,10 @@
 							<FileCheck class="h-3.5 w-3.5 shrink-0" />
 							<span class="truncate">QA</span>
 						</a>
+						<a href="/scout" onclick={closeOverlays} class="sidebar-link {isScoutActive ? 'sidebar-link-active' : ''}">
+							<Radar class="h-3.5 w-3.5 shrink-0" />
+							<span class="truncate">Scout</span>
+						</a>
 						<a href="/" onclick={closeOverlays} class="sidebar-link {isDesignerActive ? 'sidebar-link-active' : ''}">
 							<Palette class="h-3.5 w-3.5 shrink-0" />
 							<span class="truncate">Designer</span>
@@ -751,7 +773,7 @@
 								Semua laporan tim sudah beres di-ACC.
 							</p>
 							<p class="text-[11px]" style="color: var(--ink-muted);">
-								Notifikasi baru dari Workers, QA, Designer, Researcher, dan Marketing akan muncul di sini.
+								Notifikasi baru dari Workers, QA, Scout, Designer, Researcher, dan Marketing akan muncul di sini.
 							</p>
 						</div>
 					{:else}

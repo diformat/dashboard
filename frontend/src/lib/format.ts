@@ -203,6 +203,13 @@ export function permissionEntityHref(entityType: string, entityId: string): stri
 	return '/research';
 }
 
+export const WA_LINK_MAX_ENCODED_LEN = 1800;
+
+export function isWaLinkTooLong(message?: string): boolean {
+	if (!message) return false;
+	return encodeURIComponent(message).length > WA_LINK_MAX_ENCODED_LEN;
+}
+
 export function toWaLink(rawPhone: string, message?: string): string {
 	let digits = rawPhone.replace(/\D/g, '');
 	if (digits.startsWith('00')) {
@@ -220,7 +227,7 @@ export function toWaLink(rawPhone: string, message?: string): string {
 	if (!message) return base;
 	let safeMsg = message;
 	let encoded = encodeURIComponent(safeMsg);
-	if (encoded.length > 1800) {
+	if (encoded.length > WA_LINK_MAX_ENCODED_LEN) {
 		const suffix = '…';
 		const chars = Array.from(safeMsg);
 		let lo = 0;
@@ -228,7 +235,7 @@ export function toWaLink(rawPhone: string, message?: string): string {
 		while (lo < hi) {
 			const mid = Math.ceil((lo + hi) / 2);
 			const candidate = chars.slice(0, mid).join('') + suffix;
-			if (encodeURIComponent(candidate).length <= 1800) {
+			if (encodeURIComponent(candidate).length <= WA_LINK_MAX_ENCODED_LEN) {
 				lo = mid;
 			} else {
 				hi = mid - 1;
@@ -238,6 +245,218 @@ export function toWaLink(rawPhone: string, message?: string): string {
 		encoded = encodeURIComponent(safeMsg);
 	}
 	return `${base}?text=${encoded}`;
+}
+
+function normalizeWaItemKey(s: string): string {
+	return s
+		.toLowerCase()
+		.replace(/[^\p{L}\p{N}\s]/gu, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+}
+
+function humanizePlaceholderKey(raw: string): string {
+	let text = raw.trim();
+	const techPrefixes = ['narasi.', 'field.', 'var.', 'text.', 'data.', 'isi.', 'teks.'];
+	for (const prefix of techPrefixes) {
+		if (text.length > prefix.length && text.slice(0, prefix.length).toLowerCase() === prefix) {
+			const rest = text.slice(prefix.length).trim();
+			if (rest) {
+				text = rest;
+				break;
+			}
+		}
+	}
+	return text.replace(/[._]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function stripLeadingConfirmMarker(raw: string): string {
+	const trimmed = raw.trim();
+	const marker = '[PERLU KONFIRMASI KLIEN';
+	if (trimmed.slice(0, marker.length).toUpperCase() === marker) {
+		let after = trimmed.slice(marker.length).trimStart();
+		if (after.startsWith(':')) {
+			after = after.slice(1).trim();
+		}
+		if (after.endsWith(']')) {
+			after = after.slice(0, -1).trim();
+		}
+		return after;
+	}
+	return trimmed;
+}
+
+export function humanizeClientItemText(raw: string): string {
+	let working = stripLeadingConfirmMarker(raw);
+
+	if (working.startsWith('{{')) {
+		const closeIdx = working.indexOf('}}');
+		if (closeIdx !== -1) {
+			const afterRaw = working.slice(closeIdx + 2).trimStart();
+			const firstSep = afterRaw[0];
+			if (firstSep === '—' || firstSep === '–' || firstSep === '-' || firstSep === ':') {
+				const desc = afterRaw.slice(1).trim();
+				if (desc) {
+					working = desc;
+				}
+			}
+		}
+	}
+
+	let replaced = '';
+	let rest = working;
+	while (true) {
+		const openIdx = rest.indexOf('{{');
+		if (openIdx === -1) break;
+		replaced += rest.slice(0, openIdx);
+		const afterOpen = rest.slice(openIdx + 2);
+		const closeIdx = afterOpen.indexOf('}}');
+		if (closeIdx === -1) {
+			replaced += rest.slice(openIdx);
+			rest = '';
+			break;
+		}
+		const readable = humanizePlaceholderKey(afterOpen.slice(0, closeIdx));
+		if (readable) {
+			replaced += readable;
+		}
+		rest = afterOpen.slice(closeIdx + 2);
+	}
+	replaced += rest;
+
+	const collapsed = replaced.replace(/\s+/g, ' ').trim();
+	const chars = Array.from(collapsed);
+	if (chars.length === 0) return '';
+	const first = chars[0];
+	const upper = first.toLocaleUpperCase();
+	if (first !== upper && first === first.toLocaleLowerCase()) {
+		return `${upper}${chars.slice(1).join('')}`;
+	}
+	return collapsed;
+}
+
+function splitSectionAndBody(raw: string): { section: string | null; body: string } {
+	const trimmed = raw.trim();
+	const sepIdx = trimmed.indexOf(': ');
+	if (sepIdx === -1) {
+		return { section: null, body: trimmed };
+	}
+	const left = trimmed.slice(0, sepIdx).trim();
+	const right = trimmed.slice(sepIdx + 2).trim();
+	if (
+		!left ||
+		Array.from(left).length > 80 ||
+		!right ||
+		left.includes('{{') ||
+		left.includes('}}') ||
+		left.endsWith('.') ||
+		left.endsWith('?') ||
+		left.endsWith('!')
+	) {
+		return { section: null, body: trimmed };
+	}
+
+	const leftLower = left.toLowerCase();
+	if (leftLower === 'bab wajib belum ada') {
+		return { section: 'Bab Wajib Belum Ada', body: right };
+	}
+
+	const actionPrefixes = [
+		'konfirmasi ',
+		'mohon ',
+		'tolong ',
+		'belum ',
+		'perlu ',
+		'pastikan ',
+		'lengkapi ',
+		'kirim ',
+		'unggah ',
+		'upload ',
+		'lampirkan ',
+		'isi '
+	];
+	if (actionPrefixes.some((prefix) => leftLower.startsWith(prefix))) {
+		return { section: null, body: trimmed };
+	}
+
+	return {
+		section: left.replaceAll(' → ', ' — ').trim(),
+		body: right
+	};
+}
+
+export function formatGroupedMissingItems(items: string[]): { text: string; count: number } {
+	const sections: { key: string; title: string; bodies: string[]; keys: Set<string> }[] = [];
+	const sectionMap = new Map<string, { key: string; title: string; bodies: string[]; keys: Set<string> }>();
+	const generalItems: string[] = [];
+	const generalKeys = new Set<string>();
+
+	for (const raw of items) {
+		const { section, body: rawBody } = splitSectionAndBody(raw);
+		const body = humanizeClientItemText(rawBody);
+		if (!body) continue;
+		const bodyKey = normalizeWaItemKey(body);
+		if (!bodyKey) continue;
+
+		if (section) {
+			const secKey = section.toLowerCase();
+			let bucket = sectionMap.get(secKey);
+			if (!bucket) {
+				bucket = { key: secKey, title: section, bodies: [], keys: new Set() };
+				sectionMap.set(secKey, bucket);
+				sections.push(bucket);
+			}
+			if (!bucket.keys.has(bodyKey)) {
+				bucket.keys.add(bodyKey);
+				bucket.bodies.push(body);
+			}
+		} else if (!generalKeys.has(bodyKey)) {
+			generalKeys.add(bodyKey);
+			generalItems.push(body);
+		}
+	}
+
+	if (sections.length === 0) {
+		const lines = generalItems.map((body, idx) => `${idx + 1}. ${body}`);
+		return { text: lines.join('\n'), count: generalItems.length };
+	}
+
+	if (generalItems.length > 0) {
+		sections.push({
+			key: '__general__',
+			title: 'Data Umum & Lampiran',
+			bodies: generalItems,
+			keys: generalKeys
+		});
+	}
+
+	let num = 0;
+	const blocks: string[] = [];
+	for (const bucket of sections) {
+		const blockLines = [`*${bucket.title}*`];
+		for (const body of bucket.bodies) {
+			num += 1;
+			blockLines.push(`${num}. ${body}`);
+		}
+		blocks.push(blockLines.join('\n'));
+	}
+
+	return { text: blocks.join('\n\n'), count: num };
+}
+
+export function composePostDealFollowupWa(
+	clientName: string,
+	orderCode: string,
+	reportLabel: string,
+	unresolvedLabels: string[],
+	sourceRevNum: number | null
+): string {
+	const { text: list, count } = formatGroupedMissingItems(unresolvedLabels);
+	if (count === 0) return '';
+	if (sourceRevNum !== null) {
+		return `Halo kak ${clientName}! 👋\n\nUpdate revisi laporan ${reportLabel} (${orderCode}) — dari pengecekan versi sebelumnya (Rev #${sourceRevNum}), masih ada *${count} data* yang perlu dilengkapi supaya dokumennya bisa langsung kita finalisasi tanpa bagian kosong:\n\n${list}\n\nBoleh langsung dibalas di chat ini (bisa sebutkan nomornya atau kirim bertahap) beserta file tambahannya ya kak, biar langsung kita lengkapi! 🙏`;
+	}
+	return `Halo kak ${clientName}! 👋\n\nUpdate pengerjaan laporan ${reportLabel} (${orderCode}) — supaya penyusunan dokumennya lancar dan nggak ada bagian yang masih kosong, boleh bantu lengkapi *${count} data* berikut ya kak:\n\n${list}\n\nBoleh langsung dibalas di chat ini (bisa sebutkan nomornya atau kirim bertahap) beserta file tambahannya ya kak, biar langsung kita masukkan ke dokumen! 🙏`;
 }
 
 export const ORDER_FILE_LIMITS = {

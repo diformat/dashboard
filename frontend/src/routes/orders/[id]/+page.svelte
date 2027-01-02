@@ -3,13 +3,17 @@
 	import { goto } from '$app/navigation';
 	import { api } from '#lib/api.ts';
 	import {
+		composePostDealFollowupWa,
 		copyToClipboard,
 		formatBytes,
+		formatGroupedMissingItems,
 		formatIdr,
 		formatRelativeTime,
 		formatShortDate,
 		GATE_TYPE_META,
+		humanizeClientItemText,
 		inferCompanyNameFromNotes,
+		isWaLinkTooLong,
 		ORDER_FILE_LIMITS,
 		ORDER_STATUS_META,
 		SCOUT_STATUS_META,
@@ -504,9 +508,12 @@
 		}
 		const draftNorm = normKey(draft);
 		return outlineConfirmationItems.filter((item) => {
-			const cKey = normKey(coreText(item));
-			const check = cKey.length >= 10 ? cKey : normKey(item);
-			return !draftNorm.includes(check);
+			const rawCore = coreText(item);
+			const cKey = normKey(rawCore);
+			const humanKey = normKey(humanizeClientItemText(rawCore));
+			const hasRaw = cKey.length >= 10 ? draftNorm.includes(cKey) : draftNorm.includes(normKey(item));
+			const hasHuman = humanKey.length >= 10 && draftNorm.includes(humanKey);
+			return !hasRaw && !hasHuman;
 		});
 	});
 
@@ -514,12 +521,8 @@
 		!waDraftHasFalseComplete && uncoveredOutlineItems.length > 0
 	);
 
-	function formatWaBullets(items: string[], maxItems = 10): string {
-		const lines = items.slice(0, maxItems).map((m) => `- ${m}`);
-		if (items.length > maxItems) {
-			lines.push(`- ...dan ${items.length - maxItems} poin konfirmasi lainnya`);
-		}
-		return lines.join('\n');
+	function formatWaBullets(items: string[]): string {
+		return formatGroupedMissingItems(items).text;
 	}
 
 	const effectiveWaReplyDraft = $derived.by(() => {
@@ -531,7 +534,7 @@
 				.filter((line) => !lineHasFalseCompleteClaim(line))
 				.join('\n')
 				.trim();
-			const block = `Biar hasilnya makin presisi & nggak ada bagian yang masih kosong, boleh bantu kirim/konfirmasi data berikut ya:\n${formatWaBullets(allPendingClientItems, 10)}`;
+			const block = `Biar hasilnya makin presisi & nggak ada bagian yang masih kosong, boleh bantu kirim/konfirmasi data berikut ya:\n\n${formatWaBullets(allPendingClientItems)}`;
 			if (!kept) return block;
 			const gasIdx = kept.indexOf('Kalau udah cocok');
 			if (gasIdx > 0) {
@@ -540,7 +543,7 @@
 			return `${kept}\n\n${block}`;
 		}
 		if (waDraftMissingOutlineItems) {
-			return `${raw.trim()}\n\nTambahan data yang masih perlu dikonfirmasi (dari Outline):\n${formatWaBullets(uncoveredOutlineItems, 10)}`;
+			return `${raw.trim()}\n\nTambahan data yang masih perlu dikonfirmasi (dari Outline):\n\n${formatWaBullets(uncoveredOutlineItems)}`;
 		}
 		return raw;
 	});
@@ -575,15 +578,8 @@
 	): string {
 		const cleaned = mergeUniqueItems(unresolvedLabels, []);
 		if (cleaned.length === 0) return '';
-		const count = cleaned.length;
-		const numbered = cleaned.slice(0, 15).map((item, i) => `${i + 1}. ${item}`);
-		const tail = count > 15 ? `\n...dan ${count - 15} poin lainnya.` : '';
 		const reportLabel = reportTypeLabelMap[reportType] ?? reportType.toUpperCase();
-		const list = numbered.join('\n');
-		if (sourceRevNum !== null) {
-			return `Halo kak ${clientName}! Update revisi laporan ${reportLabel} (${orderCode}) — dari pengecekan versi sebelumnya (Rev #${sourceRevNum}), masih ada ${count} data yang belum terisi supaya dokumennya bisa langsung kita finalisasi tanpa bagian kosong:\n\n${list}${tail}\n\nBoleh langsung dibalas di chat ini atau kirim file tambahannya ya kak, biar langsung kita lengkapi!`;
-		}
-		return `Halo kak ${clientName}! Update pengerjaan laporan ${reportLabel} (${orderCode}) — biar penyusunan dokumennya lancar dan nggak ada bagian yang masih kosong, boleh bantu lengkapi ${count} data berikut ya:\n\n${list}${tail}\n\nBoleh langsung dibalas di chat ini atau kirim file tambahannya ya kak, biar langsung kita masukin ke dokumen!`;
+		return composePostDealFollowupWa(clientName, orderCode, reportLabel, cleaned, sourceRevNum);
 	}
 
 	const generatedFollowupWaText = $derived.by(() => {
@@ -1143,6 +1139,17 @@
 		}
 	}
 
+	function handleOpenWaClick(message: string) {
+		if (!message || !isWaLinkTooLong(message)) return;
+		void copyToClipboard(message).then((ok) => {
+			if (ok) {
+				toast.success(
+					'Pesan lengkap disalin ke clipboard — tinggal tempel (Ctrl+V) di WhatsApp agar tidak terpotong!'
+				);
+			}
+		});
+	}
+
 	async function handleDownloadDocx() {
 		if (!order) return;
 		busyAction = 'download';
@@ -1560,7 +1567,7 @@
 								<p class="text-[10.5px] font-bold uppercase tracking-[0.08em]" style="color: var(--ink-muted);">
 									Checklist Data Belum Lengkap ({pendingFollowupItems.length})
 								</p>
-								<div class="space-y-1.5">
+								<div class="space-y-1.5 max-h-72 overflow-y-auto pr-1 sidebar-scroll">
 									{#each pendingFollowupItems as item (item.id)}
 										<label
 											class="rounded-xl border px-3 py-2 flex items-start gap-2.5 text-xs cursor-pointer transition-colors"
@@ -1694,9 +1701,12 @@
 											{copiedFollowupWa ? 'Tersalin!' : 'Salin Pesan'}
 										</button>
 										<a
-											href={toWaLink(order.client_wa, effectiveFollowupWaText)}
+											href={isWaLinkTooLong(effectiveFollowupWaText)
+												? toWaLink(order.client_wa)
+												: toWaLink(order.client_wa, effectiveFollowupWaText)}
 											target="_blank"
 											rel="noopener noreferrer"
+											onclick={() => handleOpenWaClick(effectiveFollowupWaText)}
 											class="btn-cobalt text-xs py-1 px-2.5"
 										>
 											Buka WhatsApp
@@ -1705,6 +1715,12 @@
 									</div>
 								</div>
 
+								{#if isWaLinkTooLong(effectiveFollowupWaText)}
+									<div class="rounded-lg border border-[#FDE047]/45 bg-[#FEF08A]/10 px-3 py-1.5 text-[11px] leading-snug text-[#FEF08A]">
+										Pesan ini melebihi batas URL <code>wa.me</code> — klik <strong>Salin Pesan</strong> atau <strong>Buka WhatsApp</strong> agar seluruh isi disalin utuh ke clipboard (tinggal tempel/Ctrl+V di chat).
+									</div>
+								{/if}
+
 								{#if editingFollowupWa}
 									<textarea
 										rows="8"
@@ -1712,7 +1728,7 @@
 										bind:value={customFollowupWaText}
 									></textarea>
 								{:else}
-									<pre class="whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-200">{effectiveFollowupWaText}</pre>
+									<pre class="whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-200 max-h-[420px] overflow-y-auto sidebar-scroll pr-1">{effectiveFollowupWaText}</pre>
 								{/if}
 							</div>
 						{:else}
@@ -1873,9 +1889,13 @@
 										{copiedWa ? 'Disalin!' : 'Salin Draft'}
 									</button>
 									<a
-										href={toWaLink(order.client_wa, editingWaDraft ? editWaDraftText : effectiveWaReplyDraft)}
+										href={isWaLinkTooLong(editingWaDraft ? editWaDraftText : effectiveWaReplyDraft)
+											? toWaLink(order.client_wa)
+											: toWaLink(order.client_wa, editingWaDraft ? editWaDraftText : effectiveWaReplyDraft)}
 										target="_blank"
 										rel="noopener noreferrer"
+										onclick={() =>
+											handleOpenWaClick(editingWaDraft ? editWaDraftText : effectiveWaReplyDraft)}
 										class="btn-cobalt text-xs py-1 px-2.5"
 									>
 										Buka WhatsApp

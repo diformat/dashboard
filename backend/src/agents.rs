@@ -783,6 +783,220 @@ fn collect_qa_all_missing_items(qa: &QaReport) -> Vec<String> {
     merge_missing_items(&raw_items, &[])
 }
 
+fn humanize_placeholder_key(raw: &str) -> String {
+    let mut text = raw.trim();
+    const TECH_PREFIXES: &[&str] = &[
+        "narasi.", "field.", "var.", "text.", "data.", "isi.", "teks.",
+    ];
+    for prefix in TECH_PREFIXES {
+        if text.len() > prefix.len()
+            && text.is_char_boundary(prefix.len())
+            && text[..prefix.len()].eq_ignore_ascii_case(prefix)
+        {
+            let rest = text[prefix.len()..].trim();
+            if !rest.is_empty() {
+                text = rest;
+                break;
+            }
+        }
+    }
+    text.replace(['.', '_'], " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn strip_leading_marker(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    let marker = "[PERLU KONFIRMASI KLIEN";
+    if let Some(idx) = find_ascii_ci(trimmed, marker) {
+        if idx == 0 {
+            let after = &trimmed[marker.len()..];
+            let without_colon = after.trim_start().strip_prefix(':').unwrap_or(after).trim();
+            return without_colon
+                .strip_suffix(']')
+                .unwrap_or(without_colon)
+                .trim();
+        }
+    }
+    trimmed
+}
+
+fn humanize_client_item_text(raw: &str) -> String {
+    let mut working = strip_leading_marker(raw).to_string();
+
+    // If the item starts with "{{placeholder}} — description", show just the clean description.
+    if working.starts_with("{{") {
+        if let Some(close_idx) = working.find("}}") {
+            let after_raw = working[close_idx + 2..].trim_start();
+            let mut chars = after_raw.chars();
+            if let Some(sep) = chars.next() {
+                if matches!(sep, '—' | '–' | '-' | ':') {
+                    let desc = chars.as_str().trim();
+                    if !desc.is_empty() {
+                        working = desc.to_string();
+                    }
+                }
+            }
+        }
+    }
+
+    // Replace any remaining inline {{placeholder}} spans with readable text.
+    let mut replaced = String::with_capacity(working.len());
+    let mut rest = working.as_str();
+    while let Some(open_idx) = rest.find("{{") {
+        replaced.push_str(&rest[..open_idx]);
+        let after_open = &rest[open_idx + 2..];
+        let Some(close_idx) = after_open.find("}}") else {
+            replaced.push_str(&rest[open_idx..]);
+            rest = "";
+            break;
+        };
+        let key = &after_open[..close_idx];
+        let readable = humanize_placeholder_key(key);
+        if !readable.is_empty() {
+            replaced.push_str(&readable);
+        }
+        rest = &after_open[close_idx + 2..];
+    }
+    replaced.push_str(rest);
+
+    let collapsed = replaced.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    let mut chars = collapsed.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    if first.is_lowercase() {
+        let mut out = String::with_capacity(collapsed.len());
+        out.extend(first.to_uppercase());
+        out.push_str(chars.as_str());
+        out
+    } else {
+        collapsed
+    }
+}
+
+fn split_section_and_body(raw: &str) -> (Option<String>, String) {
+    let trimmed = raw.trim();
+    let Some((left, right)) = trimmed.split_once(": ") else {
+        return (None, trimmed.to_string());
+    };
+    let left_trimmed = left.trim();
+    let right_trimmed = right.trim();
+    if left_trimmed.is_empty()
+        || left_trimmed.chars().count() > 80
+        || right_trimmed.is_empty()
+        || left_trimmed.contains("{{")
+        || left_trimmed.contains("}}")
+        || left_trimmed.ends_with('.')
+        || left_trimmed.ends_with('?')
+        || left_trimmed.ends_with('!')
+    {
+        return (None, trimmed.to_string());
+    }
+
+    let left_lower = left_trimmed.to_lowercase();
+    if left_lower == "bab wajib belum ada" {
+        return (
+            Some("Bab Wajib Belum Ada".to_string()),
+            right_trimmed.to_string(),
+        );
+    }
+
+    const ACTION_PREFIXES: &[&str] = &[
+        "konfirmasi ",
+        "mohon ",
+        "tolong ",
+        "belum ",
+        "perlu ",
+        "pastikan ",
+        "lengkapi ",
+        "kirim ",
+        "unggah ",
+        "upload ",
+        "lampirkan ",
+        "isi ",
+    ];
+    if ACTION_PREFIXES
+        .iter()
+        .any(|prefix| left_lower.starts_with(prefix))
+    {
+        return (None, trimmed.to_string());
+    }
+
+    let section_title = left_trimmed.replace(" → ", " — ").trim().to_string();
+    (Some(section_title), right_trimmed.to_string())
+}
+
+fn format_grouped_missing_items(items: &[String]) -> (String, usize) {
+    let mut sections: Vec<(String, String, Vec<String>, Vec<String>)> = Vec::new();
+    let mut general_items: Vec<String> = Vec::new();
+    let mut general_keys: Vec<String> = Vec::new();
+
+    for raw in items {
+        let (section, raw_body) = split_section_and_body(raw);
+        let body = humanize_client_item_text(&raw_body);
+        if body.is_empty() {
+            continue;
+        }
+        let body_key = normalize_item_key(&body);
+        if body_key.is_empty() {
+            continue;
+        }
+
+        if let Some(title) = section {
+            let sec_key = title.to_lowercase();
+            if let Some((_, _, bodies, keys)) =
+                sections.iter_mut().find(|(k, _, _, _)| k == &sec_key)
+            {
+                if !keys.contains(&body_key) {
+                    keys.push(body_key);
+                    bodies.push(body);
+                }
+            } else {
+                sections.push((sec_key, title, vec![body], vec![body_key]));
+            }
+        } else if !general_keys.contains(&body_key) {
+            general_keys.push(body_key);
+            general_items.push(body);
+        }
+    }
+
+    if sections.is_empty() {
+        let total = general_items.len();
+        let lines: Vec<String> = general_items
+            .into_iter()
+            .enumerate()
+            .map(|(idx, body)| format!("{}. {body}", idx + 1))
+            .collect();
+        return (lines.join("\n"), total);
+    }
+
+    if !general_items.is_empty() {
+        sections.push((
+            "__general__".to_string(),
+            "Data Umum & Lampiran".to_string(),
+            general_items,
+            general_keys,
+        ));
+    }
+
+    let mut num = 0usize;
+    let mut blocks: Vec<String> = Vec::with_capacity(sections.len());
+    for (_, title, bodies, _) in sections {
+        let mut block_lines = Vec::with_capacity(bodies.len() + 1);
+        block_lines.push(format!("*{title}*"));
+        for body in bodies {
+            num += 1;
+            block_lines.push(format!("{num}. {body}"));
+        }
+        blocks.push(block_lines.join("\n"));
+    }
+
+    (blocks.join("\n\n"), num)
+}
+
 pub fn compose_post_deal_followup_wa(
     client_name: &str,
     order_code: &str,
@@ -794,28 +1008,19 @@ pub fn compose_post_deal_followup_wa(
     if cleaned.is_empty() {
         return None;
     }
-    let count = cleaned.len();
-    let numbered: Vec<String> = cleaned
-        .iter()
-        .take(15)
-        .enumerate()
-        .map(|(i, item)| format!("{}. {item}", i + 1))
-        .collect();
-    let tail = if count > 15 {
-        format!("\n...dan {} poin lainnya.", count - 15)
-    } else {
-        String::new()
-    };
+    let (list, count) = format_grouped_missing_items(&cleaned);
+    if count == 0 {
+        return None;
+    }
     let report_label = report_type.label();
-    let list = numbered.join("\n");
 
     if let Some(rev_num) = source_revision_number {
         Some(format!(
-            "Halo kak {client_name}! Update revisi laporan {report_label} ({order_code}) — dari pengecekan versi sebelumnya (Rev #{rev_num}), masih ada {count} data yang belum terisi supaya dokumennya bisa langsung kita finalisasi tanpa bagian kosong:\n\n{list}{tail}\n\nBoleh langsung dibalas di chat ini atau kirim file tambahannya ya kak, biar langsung kita lengkapi!"
+            "Halo kak {client_name}! 👋\n\nUpdate revisi laporan {report_label} ({order_code}) — dari pengecekan versi sebelumnya (Rev #{rev_num}), masih ada *{count} data* yang perlu dilengkapi supaya dokumennya bisa langsung kita finalisasi tanpa bagian kosong:\n\n{list}\n\nBoleh langsung dibalas di chat ini (bisa sebutkan nomornya atau kirim bertahap) beserta file tambahannya ya kak, biar langsung kita lengkapi! 🙏"
         ))
     } else {
         Some(format!(
-            "Halo kak {client_name}! Update pengerjaan laporan {report_label} ({order_code}) — biar penyusunan dokumennya lancar dan nggak ada bagian yang masih kosong, boleh bantu lengkapi {count} data berikut ya:\n\n{list}{tail}\n\nBoleh langsung dibalas di chat ini atau kirim file tambahannya ya kak, biar langsung kita masukin ke dokumen!"
+            "Halo kak {client_name}! 👋\n\nUpdate pengerjaan laporan {report_label} ({order_code}) — supaya penyusunan dokumennya lancar dan nggak ada bagian yang masih kosong, boleh bantu lengkapi *{count} data* berikut ya kak:\n\n{list}\n\nBoleh langsung dibalas di chat ini (bisa sebutkan nomornya atau kirim bertahap) beserta file tambahannya ya kak, biar langsung kita masukkan ke dokumen! 🙏"
         ))
     }
 }
@@ -1748,19 +1953,8 @@ pub fn wa_draft_claims_complete(text: &str) -> bool {
     .any(|phrase| lower.contains(phrase))
 }
 
-fn format_missing_bullets(items: &[String], max_items: usize) -> String {
-    let mut lines: Vec<String> = items
-        .iter()
-        .take(max_items)
-        .map(|m| format!("- {m}"))
-        .collect();
-    if items.len() > max_items {
-        lines.push(format!(
-            "- ...dan {} poin konfirmasi lainnya",
-            items.len() - max_items
-        ));
-    }
-    lines.join("\n")
+fn format_missing_bullets(items: &[String]) -> String {
+    format_grouped_missing_items(items).0
 }
 
 pub fn compose_confirmation_checklist_wa(
@@ -1773,20 +1967,12 @@ pub fn compose_confirmation_checklist_wa(
     if cleaned.is_empty() {
         return None;
     }
-    let numbered: Vec<String> = cleaned
-        .iter()
-        .take(15)
-        .enumerate()
-        .map(|(i, item)| format!("{}. {item}", i + 1))
-        .collect();
-    let tail = if cleaned.len() > 15 {
-        format!("\n...dan {} poin lainnya.", cleaned.len() - 15)
-    } else {
-        String::new()
-    };
+    let (list, count) = format_grouped_missing_items(&cleaned);
+    if count == 0 {
+        return None;
+    }
     Some(format!(
-        "Halo kak {client_name}! Update order {order_code} ({stage_label}) — biar dokumen nggak ada bagian kosong/tanda kuning, boleh bantu konfirmasi poin berikut ya:\n{}{tail}\n\nBales langsung di sini aja ya kak, nanti langsung kita masukin ke dokumen!",
-        numbered.join("\n")
+        "Halo kak {client_name}! 👋\n\nUpdate order {order_code} ({stage_label}) — supaya dokumennya rapi tanpa bagian kosong, boleh bantu konfirmasi *{count} poin* berikut ya kak:\n\n{list}\n\nBoleh balas langsung di chat ini (sebutkan nomornya atau kirim bertahap) ya kak, nanti langsung kita masukkan ke dokumen! 🙏"
     ))
 }
 
@@ -1808,8 +1994,8 @@ pub fn compose_wa_reply_draft_from_ctx(
         "Semua bahan utama udah lengkap nih, siap langsung kita gas susun outline!".to_string()
     } else {
         format!(
-            "Biar hasilnya makin presisi & nggak ada bagian yang masih kosong, boleh bantu kirim/konfirmasi data berikut ya:\n{}",
-            format_missing_bullets(&all_missing, 10)
+            "Biar hasilnya makin presisi & nggak ada bagian yang masih kosong, boleh bantu kirim/konfirmasi data berikut ya:\n\n{}",
+            format_missing_bullets(&all_missing)
         )
     };
 
@@ -1900,8 +2086,8 @@ pub fn reconcile_wa_reply_draft(
             .collect();
         let base = filtered_lines.join("\n").trim().to_string();
         let block = format!(
-            "Biar hasilnya makin presisi & nggak ada bagian yang masih kosong, boleh bantu kirim/konfirmasi data berikut ya:\n{}",
-            format_missing_bullets(&all_missing, 10)
+            "Biar hasilnya makin presisi & nggak ada bagian yang masih kosong, boleh bantu kirim/konfirmasi data berikut ya:\n\n{}",
+            format_missing_bullets(&all_missing)
         );
         return if base.is_empty() {
             block
@@ -1921,12 +2107,16 @@ pub fn reconcile_wa_reply_draft(
     let uncovered: Vec<String> = all_missing
         .into_iter()
         .filter(|item| {
-            let core = normalize_item_key(core_item_text(item));
-            if core.len() >= 10 {
-                !draft_norm.contains(&core)
+            let raw_core = core_item_text(item);
+            let core_key = normalize_item_key(raw_core);
+            let human_key = normalize_item_key(&humanize_client_item_text(raw_core));
+            let has_raw = if core_key.len() >= 10 {
+                draft_norm.contains(&core_key)
             } else {
-                !draft_norm.contains(&normalize_item_key(item))
-            }
+                draft_norm.contains(&normalize_item_key(item))
+            };
+            let has_human = human_key.len() >= 10 && draft_norm.contains(&human_key);
+            !has_raw && !has_human
         })
         .collect();
 
@@ -1934,8 +2124,8 @@ pub fn reconcile_wa_reply_draft(
         draft
     } else {
         format!(
-            "{draft}\n\nData tambahan yang masih perlu dikonfirmasi sebelum lanjut:\n{}",
-            format_missing_bullets(&uncovered, 10)
+            "{draft}\n\nData tambahan yang masih perlu dikonfirmasi sebelum lanjut:\n\n{}",
+            format_missing_bullets(&uncovered)
         )
     }
 }
@@ -3384,8 +3574,69 @@ PKL di PT Maju Jaya Teknologi dari SMKN 1 Bandung.";
         )
         .expect("should format non-empty checklist");
         assert!(msg.contains("DF-1"));
-        assert!(msg.contains("1. Halaman Pengesahan: NIP pembimbing"));
-        assert!(msg.contains("2. BAB II: Alamat instansi"));
+        assert!(msg.contains("*2 poin*"));
+        assert!(msg.contains("*Halaman Pengesahan*"));
+        assert!(msg.contains("1. NIP pembimbing"));
+        assert!(msg.contains("*BAB II*"));
+        assert!(msg.contains("2. Alamat instansi"));
+    }
+
+    #[test]
+    fn test_followup_wa_no_truncation_grouped_and_humanized() {
+        let mut items = vec![
+            "Halaman Sampul (Cover): {{tahun_ajaran}} — tahun pelajaran laporan PKL".to_string(),
+            "Halaman Sampul (Cover): Konfirmasi ukuran kertas final seluruh dokumen: template bagian S1–S5 memakai A4 sedangkan S6–S13 memakai Letter".to_string(),
+            "Kata Pengantar: {{wali_kelas}} — nama Wali Kelas sesuai {{kelas}}".to_string(),
+            "2.1 Sejarah Pendirian Perusahaan: {{narasi.sejarah_pendirian_perusahaan}} — narasi sejarah pendirian perusahaan tempat PKL".to_string(),
+            "2.1.1 Visi, Misi, Motto, dan Logo Perusahaan: {{foto.logo_perusahaan}} — berkas gambar logo perusahaan untuk Gambar 0.1".to_string(),
+            "Lembar Pengesahan Laporan di Tempat PKL: {{HRD_perusahaan}}".to_string(),
+        ];
+        for i in 7..=25 {
+            items.push(format!(
+                "BAB III Pembahasan: data kegiatan ke-{i} untuk lampiran"
+            ));
+        }
+
+        let msg =
+            compose_post_deal_followup_wa("Liana", "DF-270102-7PWS", ReportType::Pkl, &items, None)
+                .expect("should build follow-up WA message");
+
+        assert!(
+            !msg.contains("poin lainnya"),
+            "must not truncate items: {msg}"
+        );
+        assert!(msg.contains("*25 data*"), "expected 25 data count: {msg}");
+        assert!(msg.contains("25. "), "expected item 25 present: {msg}");
+        assert!(!msg.contains("{{"), "must strip raw template braces: {msg}");
+        assert!(!msg.contains("}}"), "must strip raw template braces: {msg}");
+        assert!(
+            msg.contains("*Halaman Sampul (Cover)*"),
+            "missing Cover section: {msg}"
+        );
+        assert!(
+            msg.contains("1. Tahun pelajaran laporan PKL"),
+            "missing humanized item 1: {msg}"
+        );
+        assert!(
+            msg.contains("2. Konfirmasi ukuran kertas final seluruh dokumen: template bagian S1–S5 memakai A4 sedangkan S6–S13 memakai Letter"),
+            "colon inside detail must stay under Cover section: {msg}"
+        );
+        assert!(
+            msg.contains("Nama Wali Kelas sesuai kelas"),
+            "inline placeholder should humanize: {msg}"
+        );
+        assert!(
+            msg.contains("Narasi sejarah pendirian perusahaan tempat PKL"),
+            "narasi prefix placeholder should become clean description: {msg}"
+        );
+        assert!(
+            msg.contains("Berkas gambar logo perusahaan untuk Gambar 0.1"),
+            "foto placeholder should become clean description: {msg}"
+        );
+        assert!(
+            msg.contains("HRD perusahaan"),
+            "standalone placeholder should humanize cleanly: {msg}"
+        );
     }
 
     #[test]
